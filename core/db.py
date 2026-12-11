@@ -463,6 +463,8 @@ _ADDED_COLUMNS = {
         "card_export_dir": "text",
         "shorts_video_path": "text",
         "design_strength": "text",
+        # 웹 검색 자료 보강(ai_workers/web_research.py): null = 설정의 기본값, 1 = 켬, 0 = 끔.
+        "web_research": "integer",
     },
     "app_settings": {
         "naver_keywords_enabled": "integer not null default 0",

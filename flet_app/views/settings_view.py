@@ -1791,6 +1791,31 @@ def _naver_format_controls(scale: float) -> list[ft.Control]:
     ]
 
 
+def _web_research_controls(scale: float) -> list[ft.Control]:
+    """웹 검색 자료 보강의 기본값(워크벤치 스위치의 처음 값). 바꾸면 바로 저장한다."""
+    from ai_workers import web_research
+
+    ok, why = web_research.available()
+    note = ft.Text("", size=fs(11, scale))
+
+    def on_change(e: ft.Event) -> None:
+        web_research.save_default(bool(sw.value))
+        note.value = "✅ 저장했습니다 — 새로 여는 글부터 이 값으로 시작합니다(글마다 바꿀 수 있습니다)."
+        note.color = "#1B6E3C"
+        note.update()
+
+    sw = ft.Switch(label="새 글에서 '🔎 웹 검색으로 자료 보강'을 켠 채로 시작", value=web_research.default_on(), on_change=on_change)
+    return [
+        ft.Text("🔎 웹 검색 자료 보강", weight=ft.FontWeight.BOLD, size=fs(14, scale)),
+        ft.Text("블로그 초안을 쓰기 전에 구글 검색(Gemini)으로 주제의 최근 통계·공공 제도·심리교육 자료를 찾아 근거로 씁니다. "
+                "글마다 워크벤치에서 켜고 끄며, 여기서는 처음 값만 정합니다. 출처는 생성 결과에 표시됩니다. "
+                f"비용: 글자 토큰 + {web_research.PRICE_NOTE}.",
+                size=fs(12, scale), color=BRAND_COLORS["text_muted"]),
+        sw,
+        ft.Text(why, size=fs(11, scale), color="#B3261E") if not ok else note,
+    ]
+
+
 def _music_controls(scale: float) -> list:
     """🎵 쇼츠 배경 음악 — 기본 음원·크기를 고르고, 사용자가 음원을 데이터 폴더 music/에 추가·삭제합니다."""
     import os
@@ -1921,6 +1946,8 @@ def _build_channels_tab(scale: float) -> ft.Control:
                     size=fs(11, scale), color=BRAND_COLORS["text_muted"]),
             ft.FilledButton("기본 생성 대상 저장", on_click=on_save_outputs),
             out_status,
+            ft.Divider(),
+            *_web_research_controls(scale),
             ft.Divider(),
             *_music_controls(scale),
             ft.Divider(),

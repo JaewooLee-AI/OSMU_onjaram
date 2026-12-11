@@ -22,7 +22,7 @@ import flet as ft
 
 from flet_app import video_upload
 
-from ai_workers import blog_images, content_mode, factsheet, formatting, post_types, vision
+from ai_workers import blog_images, content_mode, factsheet, formatting, post_types, vision, web_research
 from ai_workers.content_writer import (
     LENGTH_MODES,
     apply_format,
@@ -498,6 +498,19 @@ def _build_campaign_editor(
         type_caption,
     ]
 
+    # --- 웹 검색 자료 보강(선택) ----------------------------------------------
+    # 글마다 켜고 끈다. 처음 값은 ⚙️ 설정 → 📣 생성 채널의 기본값(ai_workers/web_research.py).
+    web_ok, web_why = web_research.available()
+    web_switch = ft.Switch(label="🔎 웹 검색으로 자료 보강", value=web_ok and web_research.enabled_for(campaign),
+                           disabled=not web_ok)
+    controls += [
+        web_switch,
+        ft.Text(("만들기 전에 구글 검색으로 주제의 최근 통계·공공 제도·심리교육 자료를 찾아 글에 근거로 녹입니다. "
+                 "출처는 결과에 표시되니 숫자·기관 이름을 확인하세요. 비용: 글자 토큰 + " + web_research.PRICE_NOTE + ".")
+                if web_ok else web_why,
+                size=fs(11, scale), color=BRAND_COLORS["text_muted"]),
+    ]
+
     # --- 원고 서식 강도 (요청 4) ------------------------------------------------
     kit_design = formatting.resolve(None, brand_kit)
     strength_group = ft.RadioGroup(
@@ -773,6 +786,7 @@ def _build_campaign_editor(
             campaign_id, title=title_field.value.strip() or None, memo=memo_field.value,
             content_mode=mode_group.value, post_type=type_group.value or None,
             design_strength=strength_group.value or None, **_collect_sheet_values(),
+            **({"web_research": bool(web_switch.value)} if web_ok else {}),
         )
         gen_status.value = "💾 저장했습니다."
         gen_status.color = "#1B6E3C"
@@ -818,6 +832,7 @@ def _build_campaign_editor(
             campaign_id, title=title_field.value.strip() or None, memo=memo_field.value,
             content_mode=mode_group.value, post_type=type_group.value or None,
             design_strength=strength_group.value or None, **_collect_sheet_values(),
+            **({"web_research": bool(web_switch.value)} if web_ok else {}),
         )
 
         # LLM 호출은 몇 초~수십 초가 걸린다 — on_click은 Flet의 이벤트 루프
@@ -1507,6 +1522,7 @@ def publish_checks(campaign: dict) -> list[tuple[str, str]]:
         out.append(("info", f"사람이 보이는 사진 {report['photo_people']}장 — 얼굴·동의를 확인하세요."))
     for rel in (report.get("related_posts") or [])[:2]:
         out.append(("info", f"비슷한 기존 글: {rel['title']} ({rel['date']})"))
+    out += web_research.check_lines(report)
     return out
 
 
@@ -1604,6 +1620,16 @@ def _build_report_controls(campaign: dict, scale: float) -> list[ft.Control]:
             + (f" · 교정으로 자리를 잃어 뺀 서식 {fmt_report['dropped']}개" if fmt_report.get("dropped") else ""),
             size=fs(11, scale),
         ))
+    web = report.get("web_research") or {}
+    if web.get("used") and web.get("ok"):
+        body.append(ft.Text(f"🔎 웹 검색 자료 보강 — 검색어: {', '.join(web.get('queries') or []) or '(기록 없음)'}",
+                            size=fs(11, scale)))
+        for src in web.get("sources") or []:
+            body.append(ft.Text(spans=[ft.TextSpan("   · "), ft.TextSpan(
+                src.get("title") or src.get("url"), url=src.get("url"),
+                style=ft.TextStyle(color="#2F6DB5", decoration=ft.TextDecoration.UNDERLINE))], size=fs(11, scale)))
+    elif web.get("used"):
+        body.append(ft.Text(f"🔎 웹 검색을 켰지만 자료 없이 썼습니다 — {web.get('error')}", size=fs(11, scale), color="#8A6D3B"))
     for rel in report.get("related_posts") or []:
         body.append(ft.Text(f"♻️ 비슷한 주제의 기존 글: {rel['title']} ({rel['date']}) — 같은 내용을 반복하지 않는지 확인하세요.",
                             size=fs(11, scale), color="#8A6D3B"))

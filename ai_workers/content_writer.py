@@ -32,7 +32,7 @@ import functools
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Dict, List, Optional
 
-from ai_workers import body_variety, consent, content_mode, formatting, post_types
+from ai_workers import body_variety, consent, content_mode, formatting, post_types, web_research
 from core import blog_feed
 from ai_workers.guardrail import (
     apply_blacklist_dictionary,
@@ -701,6 +701,24 @@ def run_pipeline(campaign_id: str, progress: Progress = None) -> Dict:
         # 지시 앞에 와야 '이 글이 알려야 할 사실'로 읽힙니다.
         seed_blocks += notice_block(notice_fields, product_fields)
 
+        # --- stage 1b: 웹 검색 자료 보강(글마다 고름, ai_workers/web_research.py) ---
+        # 실패해도 글은 자료 없이 계속 쓴다 — 검색은 보강이지 필수 단계가 아니다.
+        web_report = None
+        if web_research.enabled_for(campaign) and memo and not is_news:
+            _report(progress, "웹 검색으로 자료 찾는 중…")
+            try:
+                found = web_research.research(
+                    memo, given_title,
+                    post_types.TYPES.get(campaign.get("post_type") or "", {}).get("label", ""),
+                    brand_kit.get("industry") or "",
+                )
+                seed_blocks.append(web_research.prompt_block(found))
+                web_report = web_research.ok_report(found)
+                _report(progress, f"웹 자료 {len(found['sources'])}곳을 참고합니다")
+            except Exception as exc:  # noqa: BLE001
+                web_report = web_research.failed_report(str(exc))
+                _report(progress, f"웹 검색 실패 — 자료 없이 씁니다({exc})")
+
         prompt = "\n\n".join(
             seed_blocks
             + [
@@ -855,6 +873,8 @@ def run_pipeline(campaign_id: str, progress: Progress = None) -> Dict:
             product_fields, history=post_history, post_type=campaign.get("post_type"),
         )
         report["photo_people"] = consent.photo_flags(captions)
+        if web_report:
+            report["web_research"] = web_report
         report["title_dictionary_hits"] = title_dict_hits
         report["title_seo"] = {
             "checked": bool(needs_title and seo_keywords),
