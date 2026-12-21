@@ -23,8 +23,16 @@ import re
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional
 
-PRICING_URL = "https://ai.google.dev/gemini-api/docs/pricing"
+# 공식 가격표. 2026-12 무렵 ai.google.dev 주소가 이 주소로 영구 이동(301)했다. 예전 주소는 이동 안내가 남아 있는 동안의
+# 예비로만 둔다(새 주소가 안 열릴 때 차례로 시도).
+PRICING_URL = "https://aistudio.google.com/docs/pricing"
+LEGACY_PRICING_URLS = ("https://ai.google.dev/gemini-api/docs/pricing",)
 STATE_KEY = "google_catalog"
+# 마지막으로 '정상으로 읽은' 가격표의 요약 — 다음에 읽은 값이 이상한지(모델 수 급감·단가 급변·2K 단가 사라짐) 견주는 기준.
+SNAPSHOT_KEY = "google_pricing_snapshot"
+DRIFT_RATIO = 3.0            # 단가가 예전의 3배 넘게 오르거나 1/3 밑으로 내리면 잘못 읽은 것으로 본다
+MIN_MODEL_SHARE = 0.5        # 읽은 모델 수가 예전의 절반 밑이면 표가 깨진 것으로 본다
+_PRICE_KEYS = ("input", "output", "per_image", "per_image_2k")
 
 _MONTHS = {m: i for i, m in enumerate(
     ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november",
@@ -48,9 +56,15 @@ _IMAGE_2K_RE = re.compile(r"\$([0-9]+(?:\.[0-9]+)?) per (?:[0-9.]+K/)*2K(?:/[0-9
 def fetch_pricing_text(opener: Optional[Callable[[str], str]] = None, timeout: int = 20) -> str:
     if opener is not None:
         return opener(PRICING_URL)
-    req = urllib.request.Request(PRICING_URL, headers={"User-Agent": "OSMU-Onjaram/1.0", "Accept": "text/markdown"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 — 고정된 공식 주소
-        return resp.read().decode("utf-8", "replace")
+    last_exc: Optional[Exception] = None
+    for url in (PRICING_URL,) + LEGACY_PRICING_URLS:
+        req = urllib.request.Request(url, headers={"User-Agent": "OSMU-Onjaram/1.0", "Accept": "text/markdown"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 — 고정된 공식 주소
+                return resp.read().decode("utf-8", "replace")
+        except Exception as exc:  # noqa: BLE001 — 다음 주소로
+            last_exc = exc
+    raise last_exc or RuntimeError("가격표 주소가 없습니다.")
 
 
 def _date(text: str) -> Optional[_dt.date]:
@@ -333,9 +347,14 @@ def _complete(slot: str, p: Optional[Dict[str, Any]]) -> bool:
     return p.get("per_image") is not None if SLOT_NEEDS[slot] == "image" else p.get("output") is not None
 
 
-def format_problems(priced: Dict[str, Dict[str, Any]], available: Optional[List[str]] = None) -> List[str]:
+_LOAD = object()
+
+
+def format_problems(priced: Dict[str, Dict[str, Any]], available: Optional[List[str]] = None,
+                    previous: Any = _LOAD) -> List[str]:
     """가격표를 제대로 읽었는지 점검합니다. 빈 목록이면 정상.
-    모델을 하나도 못 읽었거나, 기능마다 단가가 온전히 읽힌 후보가 하나도 없으면 형식이 바뀐 것으로 봅니다."""
+    모델을 하나도 못 읽었거나, 기능마다 단가가 온전히 읽힌 후보가 하나도 없으면 형식이 바뀐 것으로 봅니다.
+    `previous`(지난번 정상 요약, 기본은 이 PC에 저장된 것)와 견주어 모델 수 급감·단가 급변·2K 단가 사라짐도 문제로 봅니다."""
     if not priced:
         return ["가격표에서 모델을 하나도 찾지 못했습니다."]
     problems = []
@@ -343,7 +362,66 @@ def format_problems(priced: Dict[str, Dict[str, Any]], available: Optional[List[
         cands = candidates(slot, priced, available)
         if cands and not any(_complete(slot, priced.get(m)) for m in cands[:3]):
             problems.append(f"{SLOT_NEEDS[slot]} 모델의 단가를 읽지 못했습니다.")
+    prev = last_snapshot() if previous is _LOAD else previous
+    problems += [msg for _, msg in drift_problems(priced, prev)]
     return problems
+
+
+def snapshot(priced: Dict[str, Dict[str, Any]], today: Optional[_dt.date] = None) -> Dict[str, Any]:
+    """견주기용 요약: {"date", "models": {모델: {input, output, per_image, per_image_2k}}} (읽은 값만)."""
+    today = today or _dt.date.today()
+    models = {m: {k: p[k] for k in _PRICE_KEYS if p.get(k) is not None} for m, p in priced.items()}
+    return {"date": today.isoformat(), "models": {m: v for m, v in models.items() if v}}
+
+
+def last_snapshot() -> Optional[Dict[str, Any]]:
+    try:
+        from core import repo
+        return repo.get_app_state(SNAPSHOT_KEY)
+    except Exception:  # noqa: BLE001 — DB가 없는 곳(자동 점검 스크립트 등)
+        return None
+
+
+def remember(priced: Dict[str, Dict[str, Any]], today: Optional[_dt.date] = None) -> None:
+    """정상으로 읽은 가격표를 다음 견주기 기준으로 남긴다(이상하다고 본 것은 남기지 않음)."""
+    from core import repo
+    repo.set_app_state(SNAPSHOT_KEY, snapshot(priced, today))
+
+
+def drift_problems(priced: Dict[str, Dict[str, Any]], previous: Optional[Dict[str, Any]]) -> List[tuple]:
+    """지난번 정상 요약과 견주어 이상한 점. 반환: [(모델 또는 "", 문장)]. 모델이 붙은 문제는 그 모델의 단가만 믿지 않는다."""
+    if not previous or not previous.get("models"):
+        return []
+    prev_models: Dict[str, Dict[str, Any]] = previous["models"]
+    since = previous.get("date") or "지난번"
+    out: List[tuple] = []
+    read = [m for m in priced if any(priced[m].get(k) is not None for k in _PRICE_KEYS)]
+    if len(read) < len(prev_models) * MIN_MODEL_SHARE:
+        out.append(("", f"단가를 읽은 모델이 {len(read)}개로 {since}({len(prev_models)}개)보다 크게 줄었습니다."))
+    for m, old in prev_models.items():
+        new = priced.get(m)
+        if not new:
+            continue        # 모델이 표에서 빠지는 것은 흔한 일(종료) — 위의 '모델 수 급감'으로만 본다
+        for k, was in old.items():
+            now = new.get(k)
+            if now is None:
+                if k == "per_image_2k" or (k == "per_image" and new.get("input") is not None):
+                    out.append((m, f"{m}의 {_KEY_NAMES[k]} 단가를 이번에 읽지 못했습니다({since}에는 ${was:g})."))
+                continue
+            if was and (now > was * DRIFT_RATIO or now < was / DRIFT_RATIO):
+                out.append((m, f"{m}의 {_KEY_NAMES[k]} 단가가 ${was:g} → ${now:g}로 크게 바뀌었습니다(잘못 읽었을 수 있음)."))
+    return out
+
+
+_KEY_NAMES = {"input": "입력", "output": "출력", "per_image": "이미지(1K)", "per_image_2k": "이미지(2K)"}
+
+
+def failure_message(problems: List[str]) -> str:
+    """가격표를 믿을 수 없을 때의 안내: 무엇이 이상한지 + 지금 쓰는 단가가 언제 읽은 값인지."""
+    prev = last_snapshot() or {}
+    when = f"{prev['date']}에 읽은 단가" if prev.get("date") else "지금 저장된 단가"
+    detail = ("\n(" + " ".join(problems[:4]) + (" …" if len(problems) > 4 else "") + ")") if problems else ""
+    return FORMAT_MESSAGE + f" {when}를 그대로 씁니다." + detail
 
 
 # --- 저장 --------------------------------------------------------------------
@@ -389,12 +467,18 @@ def apply(choices: Dict[str, Optional[str]], priced: Dict[str, Dict[str, Any]], 
 
     today = today or _dt.date.today()
     done = []
+    flagged = {m for m, _ in drift_problems(priced, last_snapshot()) if m}
     for slot, model_id in choices.items():
         if not model_id:
             continue
         need = SLOT_NEEDS.get(slot, slot)
-        p = priced.get(model_id) or {}
         existing = repo.find_model("google", model_id)
+        if model_id in flagged and existing:
+            # 이번에 읽은 이 모델의 단가가 이상하다 — 단가는 건드리지 않고 슬롯만 지정한다.
+            repo.set_slot(slot, existing["id"])
+            done.append(f"{repo.MODEL_SLOTS[slot][0]}: {existing['display_name']} (단가는 예전 값 유지)")
+            continue
+        p = {} if model_id in flagged else (priced.get(model_id) or {})
         caps = list(dict.fromkeys(((existing or {}).get("capabilities") or []) + _caps(need)))
         options = dict((existing or {}).get("options") or {})
         options["price_schedule"] = p.get("schedule") or []
@@ -415,6 +499,8 @@ def apply(choices: Dict[str, Optional[str]], priced: Dict[str, Dict[str, Any]], 
         repo.set_slot(slot, ref)
         done.append(f"{repo.MODEL_SLOTS[slot][0]}: {p.get('name') or model_id}")
     repo.set_app_state(STATE_KEY, {"fetched": today.isoformat()})
+    if not format_problems(priced):
+        remember(priced, today)
     return done
 
 
@@ -432,8 +518,9 @@ def refresh_registered(priced: Dict[str, Dict[str, Any]], today: Optional[_dt.da
 
     today = today or _dt.date.today()
     n = 0
+    flagged = {m for m, _ in drift_problems(priced, last_snapshot()) if m}
     for m in repo.list_models():
-        if m["vendor"] != "google" or m["model_id"] not in priced:
+        if m["vendor"] != "google" or m["model_id"] not in priced or m["model_id"] in flagged:
             continue
         p = priced[m["model_id"]]
         options = dict(m.get("options") or {})
@@ -446,6 +533,8 @@ def refresh_registered(priced: Dict[str, Dict[str, Any]], today: Optional[_dt.da
         _save_price("google", m["model_id"], p)
         n += 1
     repo.set_app_state(STATE_KEY, {"fetched": today.isoformat()})
+    if not format_problems(priced):
+        remember(priced, today)
     return n
 
 

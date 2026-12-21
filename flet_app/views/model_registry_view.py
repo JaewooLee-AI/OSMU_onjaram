@@ -455,8 +455,8 @@ def build_models_tab(page: ft.Page, scale: float, on_changed=None) -> ft.Control
                         say(google_catalog.FORMAT_MESSAGE, ok=False)
                         return
                     found.update(priced=priced, available=available)
-                    if problems:   # 일부만 읽힘: 고를 수는 있게 두되, 단가가 빠질 수 있음을 알린다
-                        say(google_catalog.FORMAT_MESSAGE + "\n(" + " ".join(problems) + " 키는 정상입니다.)", ok=False)
+                    if problems:   # 일부만 읽힘·이상한 값: 고를 수는 있게 두되(이상한 모델의 단가는 적용하지 않음) 알린다
+                        say("키는 정상입니다. " + google_catalog.failure_message(problems), ok=False)
                     else:
                         say(f"✅ 키 정상 · 쓸 수 있는 모델 {len(available)}개 · 가격표 모델 {len(priced)}개를 읽었습니다.")
                     show_choices()
@@ -472,8 +472,9 @@ def build_models_tab(page: ft.Page, scale: float, on_changed=None) -> ft.Control
             def _work() -> None:
                 try:
                     priced = google_catalog.parse_pricing(google_catalog.fetch_pricing_text())
-                    if google_catalog.format_problems(priced):   # 형식이 바뀌었으면 지금 단가를 덮어쓰지 않는다
-                        say(google_catalog.FORMAT_MESSAGE + " (지금 저장된 단가는 그대로 둡니다.)", ok=False)
+                    problems = google_catalog.format_problems(priced)
+                    if problems:   # 형식이 바뀌었거나 값이 이상하면 지금 단가를 덮어쓰지 않는다
+                        say(google_catalog.failure_message(problems), ok=False)
                         return
                     n = google_catalog.refresh_registered(priced)
                     say(f"✅ 등록된 Google 모델 {n}개의 단가를 갱신했습니다." if n else "갱신할 Google 모델이 없습니다.", ok=bool(n))

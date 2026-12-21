@@ -356,3 +356,80 @@ def test_parse_new_html_table_pricing_and_nano_banana_3():
     assert rec == {"text": "gemini-3.8-flash", "image": "gemini-nano-banana-3", "tts": "gemini-3.8-flash-tts"}
     assert "gemini-2.5-flash-image" not in g.candidates("image", p, None)
     assert "나노바나나" in g.image_model_badge("gemini-nano-banana-3", p)
+
+
+# --- 가격표 페이지가 바뀌었을 때 버티기 --------------------------------------------------------
+
+def test_good_read_is_remembered_and_suspicious_values_are_not_applied():
+    """정상으로 읽으면 기준으로 남기고, 다음에 단가가 급변하거나 2K 단가가 사라지면 그 모델의 단가는 덮어쓰지 않는다."""
+    p = g.parse_pricing(SAMPLE, TODAY)
+    g.apply(g.recommend(p, None), p, TODAY)
+    snap = g.last_snapshot()
+    assert snap["date"] == TODAY.isoformat() and snap["models"]["gemini-9.1-flash"]["input"] == 0.75
+
+    broken = {m: dict(v) for m, v in p.items()}
+    broken["gemini-9.1-flash"]["input"] = 75.0                     # 표가 밀려 엉뚱한 칸을 읽은 경우
+    problems = g.format_problems(broken)
+    assert any("gemini-9.1-flash" in x and "크게 바뀌었습니다" in x for x in problems)
+    assert g.refresh_registered(broken, TODAY) >= 0
+    assert repo.get_model_price("google", "gemini-9.1-flash")["input_per_mtok"] == 0.75   # 예전 값 유지
+    done = g.apply({"text": "gemini-9.1-flash"}, broken, TODAY)
+    assert "예전 값 유지" in done[0]
+    assert repo.get_model_price("google", "gemini-9.1-flash")["input_per_mtok"] == 0.75
+    assert g.last_snapshot()["models"]["gemini-9.1-flash"]["input"] == 0.75                # 이상한 값은 기준으로 안 남김
+    msg = g.failure_message(problems)
+    assert TODAY.isoformat() in msg and "그대로 씁니다" in msg
+
+
+def test_drift_catches_missing_2k_price_and_model_count_drop():
+    prev = {"date": "2026-12-01", "models": {
+        "img": {"input": 0.5, "per_image": 0.067, "per_image_2k": 0.101},
+        **{f"m{i}": {"input": 1.0, "output": 3.0} for i in range(9)}}}
+    now = {"img": {"input": 0.5, "per_image": 0.067, "per_image_2k": None}, "m0": {"input": 1.0, "output": 3.0}}
+    msgs = [m for _, m in g.drift_problems(now, prev)]
+    assert any("이미지(2K)" in m for m in msgs)
+    assert any("크게 줄었습니다" in m for m in msgs)
+    ok = {**{k: dict(v) for k, v in prev["models"].items()}}
+    ok["m1"]["input"] = 1.25                                        # 보통의 가격 변경은 문제 아님
+    assert g.drift_problems(ok, prev) == []
+    assert g.drift_problems(now, None) == []                       # 기준이 없으면(처음) 견주지 않음
+
+
+def test_fetch_falls_back_to_legacy_address(monkeypatch):
+    tried = []
+
+    class Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b"PAGE"
+
+    def fake_open(req, timeout=0):
+        tried.append(req.full_url)
+        if req.full_url == g.PRICING_URL:
+            raise OSError("down")
+        return Resp()
+
+    monkeypatch.setattr(g.urllib.request, "urlopen", fake_open)
+    assert g.fetch_pricing_text() == "PAGE"
+    assert tried == [g.PRICING_URL, g.LEGACY_PRICING_URLS[0]]
+    assert g.PRICING_URL == "https://aistudio.google.com/docs/pricing"
+
+
+def test_weekly_check_script_reports_changes():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parent.parent / "scripts" / "check_google_pricing.py"
+    spec = importlib.util.spec_from_file_location("check_google_pricing", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    out = mod.changes({"models": {"a": {"input": 1}, "b": {"input": 2}}}, {"models": {"a": {"input": 1.5}, "c": {"input": 3}}})
+    assert out == ["단가 바뀜: a {'input': 1} → {'input': 1.5}", "가격표에서 빠짐: b", "새 모델: c {'input': 3}"]
+    import json
+    base = json.loads(mod.BASELINE.read_text(encoding="utf-8"))
+    assert base["models"] and all(isinstance(v, dict) for v in base["models"].values())
