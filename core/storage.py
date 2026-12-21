@@ -128,7 +128,8 @@ def is_video(name: str) -> bool:
     return Path(name or "").suffix.lower() in VIDEO_EXTS
 
 
-def save_video(original_filename: str, src_path: Optional[str] = None, raw: Optional[bytes] = None, progress=None) -> str:
+def save_video(original_filename: str, src_path: Optional[str] = None, raw: Optional[bytes] = None, progress=None,
+               **meta) -> str:
     """동영상을 저장하고 rel_path를 돌려준다. src_path(파일을 조금씩 읽어 복사 — 메모리에 통째로 올리지 않음) 또는 raw.
     같은 내용이면 이미 있는 파일을 돌려준다. MAX_VIDEO_MB를 넘으면 VideoTooLarge.
     progress(0~1)를 주면 읽기(같은 영상인지 확인, 앞 절반)·복사(뒤 절반) 진행률을 알린다."""
@@ -172,7 +173,8 @@ def save_video(original_filename: str, src_path: Optional[str] = None, raw: Opti
     else:
         target.write_bytes(raw)
     report(1.0)
-    repo.register_asset(rel_path=rel_path, filename=original_filename, sha256=digest, width=0, height=0, byte_size=size)
+    # meta: AI로 만든 영상이면 source="ai"·prompt·model_id·cost_usd·category·tags(보관함 칸)
+    repo.register_asset(rel_path=rel_path, filename=original_filename, sha256=digest, width=0, height=0, byte_size=size, **meta)
     return rel_path
 
 

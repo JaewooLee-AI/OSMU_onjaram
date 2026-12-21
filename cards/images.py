@@ -207,9 +207,11 @@ def build_prompt(sb: EditableStoryboard, index: int, variation: Optional[image_v
     slide = sb.card_slides[index]
     design = design_templates.get(sb.design_id)
     style = design.style_prompt.strip() or DEFAULT_STYLE
+    extra = COVER_SPACE if slide.slide_type == "cover" else ""
+    if slide.image_prompt_user and slide.image_prompt.strip():
+        return image_variety.compose_custom(slide.image_prompt, style, SAFETY_RULE, previous=previous, extra=extra)
     if variation is None:
         variation = image_variety.Picker().next(view=COVER_VIEW if slide.slide_type == "cover" else None)
-    extra = COVER_SPACE if slide.slide_type == "cover" else ""
     return image_variety.compose(scene_of(sb, index), variation, style, SAFETY_RULE, previous=previous, extra=extra)
 
 
@@ -360,6 +362,8 @@ def generate_missing(
         previous = cur.description if (cur is not None and cur.source == "ai") else ""
         variation = picker.next(view=COVER_VIEW if slide.slide_type == "cover" else None)
         prompt = build_prompt(sb, index, variation, previous=previous)
+        custom = bool(slide.image_prompt_user and slide.image_prompt.strip())
+        desc = image_variety.custom_summary(slide.image_prompt) if custom else image_variety.summary(scene_of(sb, index), variation)
         call = generate
         if previous and generate is _generate_gemini:
             # 다시 만들 때는 스타일 기준 이미지를 붙이지 않는다 — 참조 그림이 구도·소재까지 끌어당겨 비슷해지는 것을 막는다.
@@ -377,7 +381,7 @@ def generate_missing(
         try:
             rel = storage.save_upload(
                 data, f"AI_card_{asset_id}{ext}", source="ai", category="카드뉴스", tags=["카드뉴스", "AI"],
-                prompt=image_variety.summary(scene_of(sb, index), variation)[:240], model_id=model["model_id"],
+                prompt=desc[:240], model_id=model["model_id"],
                 cost_usd=est["per_image"],
                 keep_original=True,
             )
@@ -387,7 +391,7 @@ def generate_missing(
             with open(path, "wb") as f:
                 f.write(data)
         sb.assets.append(MediaAsset(id=asset_id, kind="image", source="ai", path=path, original_name=f"AI_{asset_id}{ext}",
-                                    description=image_variety.summary(scene_of(sb, index), variation)))
+                                    description=desc))
         sb.card_slides[index].asset_id = asset_id
         if only is not None:   # 카드에서 직접 'AI로 다시 만들기'를 고른 칸은 자동 배치·다른 AI 실행이 건드리지 않게 한다
             sb.card_slides[index].asset_locked = True

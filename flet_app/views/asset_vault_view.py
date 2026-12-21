@@ -20,7 +20,7 @@ from flet_app.theme import (
     soft_badge,
 )
 
-VAULT_CATEGORIES = ("상담실", "감성 오브제", "블로그", "카드뉴스", "기타")
+VAULT_CATEGORIES = ("상담실", "감성 오브제", "블로그", "카드뉴스", "쇼츠", "기타")
 
 
 def _u(control) -> None:
@@ -92,10 +92,15 @@ def ask_remove(page: ft.Page, item: Dict[str, Any], on_done: Callable[[str], Non
                                     content=ft.Text(body), actions=actions))
 
 
+def _play(path: str) -> None:
+    from flet_app.views.card_studio import open_folder
+    open_folder(path)
+
+
 def build_vault_panel(page: ft.Page, state: AppState) -> ft.Control:
     """이미지 보관함 전체 관리 패널 (📚 보관함 내 '이미지 보관함' 탭)."""
     scale = state.font_scale
-    flt: Dict[str, Any] = {"source": "", "category": "", "fav": False, "query": "", "hidden": False}
+    flt: Dict[str, Any] = {"source": "", "category": "", "fav": False, "query": "", "hidden": False, "kind": "image"}
     stats_row = ft.Row(spacing=8, wrap=True)
     chip_row = ft.Row(spacing=6, wrap=True)
     grid_box = ft.Row(spacing=12, run_spacing=12, wrap=True)
@@ -114,6 +119,7 @@ def build_vault_panel(page: ft.Page, state: AppState) -> ft.Control:
             soft_badge(f"내 사진 {st['user_count']}장", bg="#EDF5EE", fg=BRAND_COLORS["primary"], scale=scale),
             soft_badge(f"AI 생성 {st['ai_count']}장", bg="#EDF2F8", fg=BRAND_COLORS["secondary"], scale=scale),
             soft_badge(f"★ 즐겨찾기 {st['favorite_count']}장", bg="#FFF5EB", fg="#A8551E", scale=scale),
+            soft_badge(f"AI 영상 {st['ai_video_count']}편", bg="#EDF2F8", fg=BRAND_COLORS["secondary"], scale=scale),
         ]
         if st["total_ai_cost_usd"] > 0:
             badges.append(
@@ -133,11 +139,12 @@ def build_vault_panel(page: ft.Page, state: AppState) -> ft.Control:
 
     def render_chips() -> None:
         defs = [
-            ("전체", {"source": "", "fav": False, "hidden": False}),
-            ("내 사진", {"source": "user", "fav": False, "hidden": False}),
-            ("AI 생성", {"source": "ai", "fav": False, "hidden": False}),
-            ("★ 즐겨찾기", {"source": "", "fav": True, "hidden": False}),
-            ("숨긴 이미지", {"source": "", "fav": False, "hidden": True}),
+            ("전체", {"source": "", "fav": False, "hidden": False, "kind": "image"}),
+            ("내 사진", {"source": "user", "fav": False, "hidden": False, "kind": "image"}),
+            ("AI 생성", {"source": "ai", "fav": False, "hidden": False, "kind": "image"}),
+            ("AI 영상", {"source": "ai", "fav": False, "hidden": False, "kind": "video"}),
+            ("★ 즐겨찾기", {"source": "", "fav": True, "hidden": False, "kind": "image"}),
+            ("숨긴 항목", {"source": "", "fav": False, "hidden": True, "kind": "any"}),
         ]
         ctrls = []
         hidden_n = repo.vault_stats()["hidden_count"]
@@ -214,8 +221,14 @@ def build_vault_panel(page: ft.Page, state: AppState) -> ft.Control:
     def _card(item: Dict[str, Any]) -> ft.Control:
         path = str(storage.abs_path(item["rel_path"]))
         exists = os.path.exists(path)
+        is_video = storage.is_video(item["rel_path"])
+        shown = path
+        if is_video and exists:
+            from cards import ai_video
+            shown = ai_video.thumbnail(path) or ""
+            exists = bool(shown)
         thumb = (
-            ft.Image(src=b64_src(path, 360), width=220, height=154, fit=ft.BoxFit.COVER, border_radius=8)
+            ft.Image(src=b64_src(shown, 360), width=220, height=154, fit=ft.BoxFit.COVER, border_radius=8)
             if exists
             else ft.Container(
                 width=220, height=154, bgcolor="#ECE9E2", border_radius=8, alignment=ft.Alignment.CENTER,
@@ -223,8 +236,13 @@ def build_vault_panel(page: ft.Page, state: AppState) -> ft.Control:
             )
         )
         is_ai = item.get("source") == "ai"
+        if is_video:
+            from cards import ffmpeg_tools
+            secs = ffmpeg_tools.probe_duration(path) if os.path.exists(path) else 0
+            thumb = ft.Stack([thumb, ft.Container(ft.Icon(ft.Icons.PLAY_CIRCLE_FILL, color=ft.Colors.WHITE, size=40),
+                                                  width=220, height=154, alignment=ft.Alignment.CENTER)])
         src_badge = soft_badge(
-            "AI" if is_ai else "내 사진",
+            (f"AI 영상 · {secs:.0f}초" if is_video else "AI") if is_ai else ("내 동영상" if is_video else "내 사진"),
             bg="#EDF2F8" if is_ai else "#EDF5EE",
             fg=BRAND_COLORS["secondary"] if is_ai else BRAND_COLORS["primary"],
             scale=scale,
@@ -248,6 +266,12 @@ def build_vault_panel(page: ft.Page, state: AppState) -> ft.Control:
                     on_click=lambda e, it=item: toggle_fav(it),
                 ),
                 ft.IconButton(
+                    icon=ft.Icons.PLAY_ARROW,
+                    icon_color=BRAND_COLORS["primary"],
+                    icon_size=18,
+                    tooltip="재생 (PC의 동영상 플레이어로 엽니다)",
+                    on_click=lambda e, p=path: _play(p),
+                ) if is_video else ft.IconButton(
                     icon=ft.Icons.PALETTE if is_ref else ft.Icons.PALETTE_OUTLINED,
                     icon_color=BRAND_COLORS["primary"] if is_ref else BRAND_COLORS["text_muted"],
                     icon_size=18,
@@ -309,7 +333,7 @@ def build_vault_panel(page: ft.Page, state: AppState) -> ft.Control:
             source=flt["source"],
             category=flt["category"],
             favorite_only=flt["fav"],
-            kind="image",
+            kind=flt["kind"],
             limit=120,
             hidden=flt["hidden"],
         )
@@ -318,7 +342,9 @@ def build_vault_panel(page: ft.Page, state: AppState) -> ft.Control:
                 ft.Container(
                     padding=32,
                     content=ft.Text(
-                        "숨긴 이미지가 없습니다." if flt["hidden"] else
+                        "숨긴 항목이 없습니다." if flt["hidden"] else
+                        "AI 영상이 없습니다. 카드·쇼츠 ③ 쇼츠에서 [표지 장면 AI 영상 만들기]로 만들면 여기에 쌓이고, "
+                        "마음에 드는 영상은 ★로 표시해 다른 글의 쇼츠에서 [보관함의 AI 영상 쓰기]로 다시 쓸 수 있습니다." if flt["kind"] == "video" else
                         "조건에 맞는 이미지가 없습니다. 상단 [사진 올리기]로 내 사진을 추가하거나 글·카드에서 AI 이미지를 만들어 보세요.",
                         size=fs(12, scale),
                         color=BRAND_COLORS["text_muted"],
@@ -330,7 +356,7 @@ def build_vault_panel(page: ft.Page, state: AppState) -> ft.Control:
         if msg:
             say(msg, ok=ok)
         else:
-            say(f"표시 중: {len(rows)}장 (전체 {total}장)")
+            say(f"표시 중: {len(rows)}{'편' if flt['kind'] == 'video' else '장'} (전체 {total}{'편' if flt['kind'] == 'video' else '장'})")
         _u(stats_row)
         _u(grid_box)
 

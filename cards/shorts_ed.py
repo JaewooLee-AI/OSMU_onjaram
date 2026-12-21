@@ -196,13 +196,18 @@ def row_times_from_text(narration: str, items: List[str], start: float, speech: 
     return [max(start, t) for t in out]
 
 
+def relay_videos(storyboard) -> list:
+    """장면에 이어 재생할 '올린' 동영상. AI로 만든 영상(source ai — 표지 장면용)은 빼서 다른 장면에 돌려 쓰지 않는다."""
+    return [a for a in getattr(storyboard, "assets", []) if a.kind == "video" and a.source != "ai" and a.path and os.path.exists(a.path)]
+
+
 def assign_video_relay(storyboard, overwrite: bool = False) -> int:
     """업로드된 동영상 에셋을 쇼츠 전 장면(또는 비어 있는 장면)에 순서대로 이어붙인다.
 
     한 동영상(예: 25초 단지 투어)을 장면 1(0초~) → 장면 2(4초~) → 장면 3(8초~)… 처럼
     누적 길이(duration_seconds)를 따라 `clip_start`를 자동 배분한다.
     """
-    videos = [a for a in getattr(storyboard, "assets", []) if a.kind == "video" and a.path and os.path.exists(a.path)]
+    videos = relay_videos(storyboard)
     if not videos:
         return 0
     for vid in videos:
@@ -214,6 +219,8 @@ def assign_video_relay(storyboard, overwrite: bool = False) -> int:
     for i, scene in enumerate(getattr(storyboard, "shorts_scenes", []) or []):
         dur = max(1.0, float(getattr(scene, "duration_seconds", 4.0) or 4.0))
         cur_asset = storyboard.asset(scene.asset_id) if getattr(scene, "asset_id", None) else None
+        if cur_asset is not None and cur_asset.kind == "video" and cur_asset.source == "ai":
+            continue                                   # AI로 만든 표지 영상은 그 장면에 그대로
         if overwrite or cur_asset is None:
             vid = videos[min(i * len(videos) // max(1, len(storyboard.shorts_scenes)), len(videos) - 1)] if len(videos) > 1 else videos[0]
             scene.asset_id = vid.id
@@ -497,7 +504,7 @@ def uses_full(slide_type: str) -> bool:
 def auto_video_media(storyboard, durations: List[float], explicit: Dict[int, bool], speed: float = 1.0) -> Dict[int, SceneMedia]:
     """올린 동영상을 장면 순서대로 이어 재생하도록 장면마다 SceneMedia(video, 시작 초)를 정한다.
     영상이 여러 편이면 장면마다 돌려 쓰고, 한 편이 끝나면 처음으로 돌아간다. explicit[n]이 참인 장면(사용자가 영상을 직접 고름)은 건너뛴다."""
-    videos = [a for a in getattr(storyboard, "assets", []) if a.kind == "video" and a.path and os.path.exists(a.path)]
+    videos = relay_videos(storyboard)
     if not videos:
         return {}
     for v in videos:
@@ -748,7 +755,7 @@ def resolve_speed(option: str, storyboard, total_seconds: float) -> float:
             return max(0.25, min(4.0, float(opt)))
         except ValueError:
             return 1.0
-    total = sum(max(0.0, a.duration) for a in getattr(storyboard, "assets", []) if a.kind == "video" and a.path and os.path.exists(a.path))
+    total = sum(max(0.0, a.duration) for a in relay_videos(storyboard))
     if total <= 0 or total_seconds <= 0 or total >= total_seconds:
         return 1.0
     return max(0.5, round(total / total_seconds, 2))

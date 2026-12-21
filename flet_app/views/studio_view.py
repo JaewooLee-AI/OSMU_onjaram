@@ -23,7 +23,7 @@ from flet_app import video_upload
 from flet_app.save_dialog import is_web, save_bytes, zip_files
 
 from cards.schema import CARD_ASPECT_LABELS, CARD_ASPECTS
-from cards import bgm, card_types, design_templates, edit as card_edit, ffmpeg_tools, images, preview, shorts_ed, shorts_script, tts
+from cards import ai_video, bgm, card_types, design_templates, edit as card_edit, ffmpeg_tools, images, preview, shorts_ed, shorts_script, tts
 from cards.paths import EXPORTS_DIR
 from core import repo, storage
 
@@ -721,6 +721,14 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
         slide.lead_headline, slide.body_content, slide.takeaway = edit_refs["head"].value or "", edit_refs["text"].value or "", edit_refs["take"].value or ""
         if edit_refs.get("sv") is not None:
             slide.stat_value, slide.stat_label = edit_refs["sv"].value or "", edit_refs["sl"].value or ""
+        tf = edit_refs.get("img_prompt")
+        if tf is not None and (tf.value or "") != edit_refs.get("img_prompt_initial", ""):
+            own = (tf.value or "").strip()
+            if own:
+                slide.image_prompt, slide.image_prompt_user = own, True
+            elif slide.image_prompt_user:          # 직접 쓴 설명을 지우면 카드 내용으로 자동 설명
+                slide.image_prompt, slide.image_prompt_user = "", False
+            edit_refs["img_prompt_initial"] = tf.value or ""
         if edit_refs.get("promo") is not None:
             slide.promo_badge = (edit_refs["promo"].value or "").strip()
             slide.qr_caption = (edit_refs["qr_cap"].value or "").strip()
@@ -860,7 +868,8 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
             value = "none" if (slide.asset_locked and not slide.asset_id) else (slide.asset_id or "")
             dd = ft.Dropdown(label="사진", dense=True, width=330, value=value,
                              options=[ft.DropdownOption(key="", text="(자동)"), ft.DropdownOption(key="none", text="사진 없음 (글만)")]
-                             + [ft.DropdownOption(key=a.id, text=_asset_label(a)) for a in sb.assets])
+                             + [ft.DropdownOption(key=a.id, text=_asset_label(a)) for a in sb.assets
+                                if not (a.kind == "video" and a.source == "ai")])     # AI 표지 영상은 쇼츠 장면에서만
             dd.on_select = schedule_live
             edit_refs.update({"photo": dd, "photo_initial": value})
             cur = sb.asset(slide.asset_id)
@@ -896,6 +905,13 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
                                        on_click=lambda e: confirm_ai([i]), disabled=images.estimate(sb, [i])["model"] is None)
             vault_btn = ft.OutlinedButton("보관함에서 교체", icon=ft.Icons.COLLECTIONS_OUTLINED, on_click=on_replace_from_vault)
             extra.append(ft.Row([dd, vault_btn, ai_btn], spacing=8, wrap=True))
+            img_tf = ft.TextField(
+                label="AI 그림 장면 (직접 쓰기 · 선택)", value=slide.image_prompt if slide.image_prompt_user else "", dense=True,
+                multiline=True, max_lines=3, hint_text=(slide.image_prompt or images.scene_of(sb, i))[:80],
+                helper="비우면 카드 내용으로 자동 설명(장소·빛을 매번 다르게). 쓰면 쓴 그대로 그립니다 — 얼굴·글자 금지 규칙은 항상 붙습니다.",
+                helper_max_lines=3)
+            edit_refs.update({"img_prompt": img_tf, "img_prompt_initial": img_tf.value})
+            extra.append(img_tf)
             if not is_slot:
                 extra.append(ft.Text("이 카드는 보통 사진 없이 가운데에 목록·안내를 그립니다. 사진을 고르면 그 목록 대신 사진이 들어갑니다.",
                                      size=fs(10, scale), color=BRAND_COLORS["text_muted"]))
@@ -943,7 +959,8 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
                                  options=[ft.DropdownOption(key=k, text=v) for k, v in TEXT_MOTION_OPTIONS.items()])
     transition_dd = ft.Dropdown(label="장면 전환", width=220, dense=True, value="auto",
                                 options=[ft.DropdownOption(key=k, text=v) for k, v in TRANSITION_OPTIONS.items()])
-    short_ai = ft.Switch(label="AI로 내레이션 다듬기", value=False)
+    short_ai = ft.Switch(label="AI로 내레이션 다듬기", value=outputs.has_ai_planner(),
+                         tooltip="켜면 [카드에서 대본 만들기] 때 글쓰기 모델을 한 번 불러 카드 문장을 듣기 좋은 말투로 풀어 씁니다(카드에 없는 사실은 쓰지 않음). 글쓰기 모델이 없으면 꺼진 채로 시작합니다.")
     LAYOUT_NOTE = {
         "typo": "카드 내용을 화면에 충실하게 담습니다: 제목·요약·본문·항목이 장면 시작에 차례로 나타난 뒤 멈춰서 읽을 수 있고(자막을 음성에 맞추지 않음), "
                 "강조어에는 형광펜이 칠해집니다. 가로 영상·사진은 제목 아래 창에, 세로 영상·사진은 화면 가득, 미디어가 없으면 글자만으로 채웁니다. "
@@ -1013,6 +1030,7 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
             scenes, report = shorts_script.convert(S["sb"], S["campaign"].get("brand_kit_id"), int(seconds_dd.value), use_llm=short_ai.value,
                                                    follow_screen=(layout_dd.value or "typo") == "typo")
             shorts_script.apply_to_storyboard(S["sb"], scenes)
+            ai_video.reattach(S["sb"])         # 돈 들여 만든 AI 표지 영상은 새 대본의 첫 장면에 다시 붙인다
             save_storyboard(S["cid"], S["sb"])
             S["report"] = report
             return f"✅ 대본 {len(scenes)}장면을 만들었습니다. 내용을 확인하고 [쇼츠 영상 만들기]를 누르세요." + \
@@ -1041,6 +1059,127 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
         page.show_dialog(ft.AlertDialog(
             modal=True, title=ft.Text("쇼츠 영상을 만들까요?"),
             content=ft.Text(voice_note(voice_dd.value, est) + ("" if voice_dd.value == "silent" else "\n음성 합성은 사용 기록에 남고 비용이 발생할 수 있습니다.")),
+            actions=[ft.TextButton("취소", on_click=lambda e: page.pop_dialog()), ft.FilledButton("만들기", on_click=go)],
+        ))
+
+    ai_res_dd = ft.Dropdown(label="AI 영상 화질", width=200, dense=True, value=ai_video.DEFAULT_RESOLUTION,
+                            options=[ft.DropdownOption(key=k, text=v) for k, v in ai_video.RESOLUTIONS.items()])
+    ai_sec_dd = ft.Dropdown(label="길이", width=110, dense=True, value=str(ai_video.DEFAULT_SECONDS),
+                            options=[ft.DropdownOption(key=str(n), text=f"{n}초") for n in ai_video.SECONDS_CHOICES])
+    ai_est_text = ft.Text("", size=fs(10, scale), color=BRAND_COLORS["text_muted"])
+    ai_prompt_tf = ft.TextField(label="영상 장면 직접 쓰기 (선택)", dense=True, multiline=True, max_lines=3,
+                                hint_text="예: 이른 아침 강가 산책로, 물안개 사이로 천천히 걷는 두 사람의 뒷모습",
+                                helper="비우면 표지 카드 내용으로 자동 설명. 쓰면 쓴 그대로 만듭니다 — 얼굴·글자 금지 규칙은 항상 붙습니다.",
+                                helper_max_lines=3)
+
+    def _ai_est() -> dict:
+        return ai_video.estimate(int(ai_sec_dd.value or ai_video.DEFAULT_SECONDS), ai_res_dd.value or ai_video.DEFAULT_RESOLUTION)
+
+    def _ai_est_changed(e=None) -> None:
+        ai_est_text.value = "💰 " + ai_video.describe_estimate(_ai_est())
+        _u(ai_est_text)
+
+    ai_res_dd.on_select = ai_sec_dd.on_select = _ai_est_changed
+
+    def ai_video_controls(sb) -> list:
+        """③ 쇼츠: 표지(첫) 장면에 깔 AI 영상(선택, 비용 확인 후). 이미 있으면 [다시 만들기]."""
+        cur = ai_video.current_cover_video(sb)
+        ai_est_text.value = "💰 " + ai_video.describe_estimate(_ai_est())
+        label = "표지 장면 AI 영상 다시 만들기" if cur else "표지 장면 AI 영상 만들기 (선택)"
+        btn = ft.OutlinedButton(label, icon=ft.Icons.VIDEO_CAMERA_BACK_OUTLINED, on_click=on_ai_video,
+                                tooltip="첫 장면에만 깔 짧은 세로 영상을 Gemini Omni로 만듭니다. 만들기 전에 예상 비용을 보여 줍니다. 영상의 소리는 쓰지 않습니다.")
+        n_vault = len(ai_video.vault_videos(limit=200))
+        reuse = ft.OutlinedButton(f"보관함의 AI 영상 쓰기 ({n_vault}편)", icon=ft.Icons.VIDEO_LIBRARY_OUTLINED, on_click=on_vault_video,
+                                  disabled=not n_vault,
+                                  tooltip="예전에 만든 AI 영상을 이 글의 장면에 다시 씁니다(추가 비용 없음). 마음에 드는 영상은 보관함에서 ★로 표시해 두세요.")
+        out = [ft.Row([ai_res_dd, ai_sec_dd, btn], spacing=8, wrap=True), ai_prompt_tf, ai_est_text, ft.Row([reuse], wrap=True)]
+        if cur:
+            out.append(ft.Text(f"🎥 1장면에 AI 영상 {cur.id}({cur.duration:.0f}초)이 들어가 있습니다. 빼려면 아래 대본의 1장면 사진·동영상을 바꾸세요.",
+                               size=fs(10, scale), color=BRAND_COLORS["text_muted"]))
+        return out
+
+    def on_vault_video(e: ft.Event) -> None:
+        """보관함의 AI 영상 고르기 창: 장면을 고르고 영상 카드를 누르면 그 장면에 넣는다(비용 없음)."""
+        apply_scenes(mark_fresh=False)
+        sb = S["sb"]
+        if sb is None or not sb.shorts_scenes:
+            say("먼저 [카드에서 대본 만들기]로 쇼츠 대본을 만드세요.", ok=False)
+            return
+        scene_dd = ft.Dropdown(label="넣을 장면", width=260, dense=True, value="0",
+                               options=[ft.DropdownOption(key=str(k), text=f"{k + 1}장면" + (" (표지)" if k == 0 else "")
+                                                          + f" · {sc.narration_script.strip()[:14]}…")
+                                        for k, sc in enumerate(sb.shorts_scenes)])
+        fav_only = ft.Checkbox(label="★ 즐겨찾기만", value=False)
+        grid = ft.Row(spacing=10, run_spacing=10, wrap=True)
+
+        def pick(item: dict) -> None:
+            k = int(scene_dd.value or 0)
+            asset = ai_video.use_vault_video(S["sb"], item, k)
+            save_storyboard(S["cid"], S["sb"])
+            page.pop_dialog()
+            draw()
+            say(f"✅ 보관함의 AI 영상({asset.duration:.0f}초)을 {k + 1}장면에 넣었습니다 — 추가 비용 없음. [장면 미리보기]나 [쇼츠 영상 만들기]로 확인하세요.")
+
+        def fill() -> None:
+            cells = []
+            for it in ai_video.vault_videos(favorite_only=bool(fav_only.value)):
+                path = str(storage.abs_path(it["rel_path"]))
+                th = ai_video.thumbnail(path)
+                secs = ffmpeg_tools.probe_duration(path)
+                desc = (it.get("prompt") or it.get("filename") or "").replace("Scene:", "").strip()
+                cells.append(ft.Container(
+                    width=150, padding=6, border_radius=8, bgcolor=SURFACE["card"], border=ft.Border.all(1, SURFACE["border"]), ink=True,
+                    on_click=lambda e, i=it: pick(i), tooltip=desc[:200] or None,
+                    content=ft.Column([
+                        ft.Image(src=_src(th, 300), width=138, height=246, fit=ft.BoxFit.COVER, border_radius=6) if th else
+                        ft.Container(width=138, height=246, bgcolor="#ECE9E2", border_radius=6),
+                        ft.Text(("★ " if it.get("is_favorite") else "") + f"{secs:.0f}초 · 사용 {int(it.get('used_count') or 0)}회",
+                                size=fs(10, scale), font_family=FONT_SEMIBOLD),
+                        ft.Text(desc[:40] or "AI 영상", size=fs(9, scale), max_lines=2, overflow=ft.TextOverflow.ELLIPSIS,
+                                color=BRAND_COLORS["text_muted"]),
+                    ], spacing=3)))
+            grid.controls = cells or [ft.Text("조건에 맞는 AI 영상이 없습니다.", size=fs(11, scale), color=BRAND_COLORS["text_muted"])]
+            _u(grid)
+
+        fav_only.on_change = lambda e: fill()
+        page.show_dialog(ft.AlertDialog(
+            title=ft.Text("보관함의 AI 영상 쓰기"),
+            content=ft.Column([ft.Row([scene_dd, fav_only], spacing=12, wrap=True),
+                               ft.Text("영상을 누르면 고른 장면에 들어갑니다(추가 비용 없음). 소리는 쓰지 않습니다.", size=fs(10, scale),
+                                       color=BRAND_COLORS["text_muted"]),
+                               ft.Container(ft.Column([grid], scroll=ft.ScrollMode.AUTO), height=430)],
+                              tight=True, spacing=8, width=680),
+            actions=[ft.TextButton("닫기", on_click=lambda e: page.pop_dialog())],
+        ))
+        fill()
+
+    def on_ai_video(e: ft.Event) -> None:
+        apply_scenes(mark_fresh=False)
+        est = _ai_est()
+        if est["model"] is None:
+            say(ai_video.describe_estimate(est), ok=False)
+            return
+        own_prompt = (ai_prompt_tf.value or "").strip()
+
+        def go(ev: ft.Event) -> None:
+            page.pop_dialog()
+
+            def job(progress) -> str:
+                res = ai_video.make_cover_video(S["sb"], est["seconds"], est["resolution"], progress=progress,
+                                                user_prompt=own_prompt)
+                save_storyboard(S["cid"], S["sb"])
+                return (f"✅ 표지 장면 AI 영상({est['seconds']}초)을 만들어 1장면에 넣었습니다. [장면 미리보기]나 [쇼츠 영상 만들기]로 확인하세요."
+                        f"\n파일: {res['path']}")
+
+            run_job("AI 영상을 만드는 중입니다 (1~3분 걸릴 수 있어요)", job)
+
+        page.show_dialog(ft.AlertDialog(
+            modal=True, title=ft.Text("표지 장면 AI 영상을 만들까요?"),
+            content=ft.Text(ai_video.describe_estimate(est)
+                            + (f"\n\n🖊️ 직접 쓴 장면: {own_prompt[:120]}" if own_prompt else "\n\n🖊️ 장면: 표지 카드 내용으로 자동 설명")
+                            + "\n\n• 쇼츠 첫 장면(제목 화면)에만 깔리고, 영상의 소리는 쓰지 않습니다(내레이션·배경 음악 그대로)."
+                            "\n• 실제 사람 얼굴·글자는 넣지 않도록 지시합니다. 마음에 안 들면 다시 만들 수 있지만 만들 때마다 비용이 듭니다."
+                            "\n• 실제처럼 보이는 AI 영상이므로 유튜브·인스타그램에 올릴 때 'AI로 만든 콘텐츠' 표시를 켜 주세요."),
             actions=[ft.TextButton("취소", on_click=lambda e: page.pop_dialog()), ft.FilledButton("만들기", on_click=go)],
         ))
 
@@ -1101,7 +1240,7 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
         items.append(layout_note)
         items.append(ft.Row([music_dd, music_vol_dd], spacing=8, wrap=True))
         items.append(ft.Row([short_ai], wrap=True))
-        videos = [a for a in sb.assets if a.kind == "video"]
+        videos = shorts_ed.relay_videos(sb)
         native = design_templates.native_shorts(design_templates.get(sb.design_id or design_templates.DEFAULT_ID).layout)
         top_btns = [ft.FilledButton("카드에서 대본 만들기", icon=ft.Icons.AUTO_AWESOME, on_click=on_script)]
         if videos and sb.shorts_scenes:
@@ -1112,6 +1251,8 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
             items.append(ft.Text(f"🎬 올린 동영상 {len(videos)}편 — 원래 소리는 쓰지 않습니다. 대본을 다시 만들면 장면별 미디어 지정은 지워집니다."
                                  + ("" if native else " 지금 디자인은 사진 칸에 영상을 넣지 못합니다(온자람 에디토리얼·리포트 디자인에서 됩니다)."),
                                  size=fs(10, scale), color=BRAND_COLORS["text_muted"]))
+        if sb.shorts_scenes and native:
+            items += ai_video_controls(sb)
         if sb.shorts_scenes:
             asset_opts = [ft.DropdownOption(key="", text="(자동: 올린 동영상 → 없으면 카드 사진)")] + [
                 ft.DropdownOption(key=a.id, text=_asset_label(a)) for a in sb.assets]

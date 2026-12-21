@@ -49,6 +49,7 @@ class CardSlide(BaseModel):
     body_content: str = Field(description="Body: 핵심 팩트 및 상세 내용 (최대 3~4줄 또는 도표 데이터)")
     takeaway: str = Field(description="Takeaway: 하단 강조 요약 및 한 줄 핵심 (1문장)")
     image_prompt: str = Field(default="", description="배치할 에셋이 없을 때 AI 이미지 생성에 쓸 프롬프트")
+    image_prompt_user: bool = Field(default=False, description="image_prompt를 사용자가 직접 썼음 — 장소·빛·시점 변화 축을 붙이지 않고 그대로 쓴다")
     asset_id: Optional[str] = Field(default=None, description="이 슬라이드에 배치된 에셋 ID (없으면 텍스트 디자인)")
     comparison_table: Optional[Dict[str, Any]] = Field(default=None, description="비교표 데이터 (예: 직접고용 vs 연계고용, 인센티브 vs 기금)")
     badge: str = Field(default="", description="번호형 카드의 번호(예: 01) 등 짧은 표식")

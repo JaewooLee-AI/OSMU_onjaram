@@ -104,6 +104,25 @@ def compose(scene: str, variation: Variation, style: str, safety: str, previous:
     return "\n".join(lines)
 
 
+CUSTOM_TAG = "직접 쓴 설명"
+
+
+def compose_custom(scene: str, style: str, safety: str, previous: str = "", extra: str = "") -> str:
+    """사용자가 직접 쓴 장면 설명용: 장소·빛·시점 축을 붙이지 않는다(사용자가 적은 장소·빛과 부딪히지 않게).
+    안전 규칙(실존 인물·얼굴·글자 금지)은 항상 붙인다."""
+    lines: List[str] = [f"Scene (written by the user — follow it closely): {scene.strip()}"]
+    if extra:
+        lines.append(f"Composition: {extra}")
+    if previous:
+        lines.append(DIFFERENT_RULE.format(prev=previous[:200]))
+    lines += [f"Style: {style}", safety]
+    return "\n".join(lines)
+
+
+def custom_summary(scene: str) -> str:
+    return f"{scene.strip()[:140]} | {CUSTOM_TAG}"
+
+
 def summary(scene: str, variation: Variation) -> str:
     """보관함·카드에 남길 한 줄 설명(다음에 다시 만들 때 같은 축을 피하는 데도 씀)."""
     return f"{scene[:140]} | {variation.setting} · {variation.light} · {variation.view}"

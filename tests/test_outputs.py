@@ -256,3 +256,15 @@ def test_card_only_photos_stay_out_of_the_blog_and_naver_publish(campaign, tmp_p
     assert formatting.unplaced_photos(c["content"], c["storage_file_paths"]) == []   # 이제 게시에 안 붙는다
     assert card_studio.card_photo_list(c) == ["a.jpg", "b.jpg", "c.jpg"]              # 카드는 셋 다 쓴다
     assert card_studio.blog_only_extras(c) == []
+
+
+def test_after_blog_runs_between_blog_and_cards(campaign, monkeypatch):
+    """만들기 전에 'AI 이미지로 채우기'를 고르면 블로그를 쓴 뒤·카드 기획 전에 부른다(카드도 그 그림을 쓰게)."""
+    order = []
+    monkeypatch.setattr(outputs, "run_pipeline", lambda cid, progress=None: (order.append("blog"),
+                        repo.update_campaign(cid, content="첫 문장입니다. 둘째 문장입니다.", title="제목")))
+    real = outputs.plan_for_campaign
+    monkeypatch.setattr(outputs, "plan_for_campaign", lambda *a, **k: (order.append("cards"), real(*a, **k))[1])
+    result = outputs.run_outputs(campaign, ["blog", "cards"], use_ai=False,
+                                 after_blog=lambda r: (order.append("images"), r["notes"].append("그림 완료")))
+    assert order == ["blog", "images", "cards"] and "그림 완료" in result["notes"]

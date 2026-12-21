@@ -727,7 +727,7 @@ def _build_campaign_editor(
         disabled=not (ai_est and ai_est["count"] and ai_est["model"] is not None),
     )
 
-    def _run_ai_images() -> None:
+    def _run_ai_images(scenes: "dict | None" = None) -> None:
         ai_button.disabled = True
         ai_button.update()
         ai_spinner.visible = True
@@ -738,7 +738,7 @@ def _build_campaign_editor(
 
         def _work() -> None:
             try:
-                res = blog_images.generate(campaign_id)
+                res = blog_images.generate(campaign_id, scenes=scenes)
             except Exception as exc:  # noqa: BLE001
                 ai_status.value = f"❌ 실패: {exc}"
                 ai_status.color = "#B3261E"
@@ -768,16 +768,28 @@ def _build_campaign_editor(
         page.run_thread(_work)
 
     def on_ai_images(e: ft.Event) -> None:
-        est = blog_images.plan(repo.get_campaign(campaign_id) or {})
+        cur = repo.get_campaign(campaign_id) or {}
+        est = blog_images.plan(cur)
+        # 사진 자리마다 장면 설명을 보여 주고 고쳐 쓸 수 있게 한다(고친 자리는 쓴 그대로 그림).
+        fields = [ft.TextField(label=f"{n}번째 사진 자리", value=cap, dense=True, multiline=True, max_lines=3)
+                  for n, cap in enumerate(blog_images.slot_captions(cur), 1)]
 
         def go(_e: ft.Event) -> None:
+            originals = blog_images.slot_captions(repo.get_campaign(campaign_id) or {})
+            scenes = {k: (f.value or "").strip() for k, f in enumerate(fields)
+                      if (f.value or "").strip() and (f.value or "").strip() != (originals[k] if k < len(originals) else "")}
             page.pop_dialog()
-            _run_ai_images()
+            _run_ai_images(scenes)
 
         page.show_dialog(ft.AlertDialog(
             modal=True, title=ft.Text("AI 이미지를 만들까요?"),
-            content=ft.Text(blog_images.describe(est) + "\n실행하면 사용 기록에 남고 비용이 발생할 수 있습니다. "
-                            "사람 얼굴·글자는 그리지 않는 그림이며, 실제 현장 사진이 아닙니다."),
+            content=ft.Column([
+                ft.Text(blog_images.describe(est) + "\n실행하면 사용 기록에 남고 비용이 발생할 수 있습니다. "
+                        "사람 얼굴·글자는 그리지 않는 그림이며, 실제 현장 사진이 아닙니다."),
+                ft.Text("장면 설명 (고쳐 쓰면 그 자리는 쓴 그대로 그립니다 — 얼굴·글자 금지 규칙은 항상 붙습니다)",
+                        size=fs(11, scale), weight=ft.FontWeight.BOLD),
+                *fields,
+            ], tight=True, spacing=8, width=520, scroll=ft.ScrollMode.AUTO),
             actions=[ft.TextButton("취소", on_click=lambda _e: page.pop_dialog()), ft.FilledButton("만들기", on_click=go)],
         ))
 
@@ -854,7 +866,23 @@ def _build_campaign_editor(
 
     memo_field.on_change = on_memo_change
 
-    def on_generate(e: ft.Event) -> None:
+    def fill_photo_slots(cid: str, result: dict, on_progress) -> None:
+        """만들기 전에 'AI 이미지로 채우기'를 골랐을 때: 블로그를 쓴 뒤·카드를 만들기 전에 사진 자리를 채운다
+        (카드도 그 그림을 쓰게). 그림이 실패해도 글·카드는 계속 만든다."""
+        on_progress("사진 자리를 AI 이미지로 채우는 중…")
+        try:
+            res = blog_images.generate(cid)
+        except Exception as exc:  # noqa: BLE001 — 그림 실패가 글을 막지 않게
+            result["notes"].append(f"AI 이미지를 만들지 못했습니다: {exc}")
+            return
+        if res["made"]:
+            result["notes"].append(f"AI 이미지 {res['made']}장을 사진 자리에 넣었습니다(네이버 게시 때 'AI 활용' 표시 확인).")
+        elif not res["failed"]:
+            result["notes"].append("본문에 사진 자리가 없어 AI 이미지를 만들지 않았습니다.")
+        if res["failed"]:
+            result["notes"].append(f"AI 이미지 일부 실패: {res['failed'][0][1]} — 남은 사진 자리는 [사진 자리를 AI 이미지로 채우기]로 다시 시도하세요.")
+
+    def on_generate(e: ft.Event, ai_fill: bool = False) -> None:
         repo.update_campaign(
             campaign_id, title=title_field.value.strip() or None, memo=memo_field.value,
             content_mode=mode_group.value, post_type=type_group.value or None,
@@ -890,6 +918,7 @@ def _build_campaign_editor(
                 made = outputs.run_outputs(
                     campaign_id, [k for k, cb in out_checks.items() if cb.value],
                     one_card=bool(one_card_switch.value and out_checks["cards"].value), progress=on_progress,
+                    after_blog=(lambda result: fill_photo_slots(campaign_id, result, on_progress)) if ai_fill else None,
                 )
             except Exception as exc:  # noqa: BLE001
                 # reload()를 부르지 않는다 — 곧바로 부르면 지금 막 띄운 이
@@ -951,11 +980,35 @@ def _build_campaign_editor(
         if chosen & {"cards", "shorts"} and cur.get("card_storyboard"):
             lost.append("카드 문구(다듬은 내용 포함)·쇼츠 대본")
         if not lost:
-            on_generate(e)
+            ask_photos(e)
             return
         confirm(page, "다시 만들까요?", "이미 만든 아래 내용이 새로 만든 것으로 바뀝니다.\n· " + "\n· ".join(lost)
                 + "\n\n일부만 다시 만들려면 '이번에 만들 것'에서 체크를 조정하세요.",
-                lambda: on_generate(e), ok_label="다시 만들기")
+                lambda: ask_photos(e), ok_label="다시 만들기")
+
+    def ask_photos(e: ft.Event) -> None:
+        """블로그를 사진 없이 만들 때: 글을 쓴 뒤 사진 자리를 AI 이미지로 채울지 먼저 묻는다(이미지 모델이 없으면 묻지 않음)."""
+        cur = repo.get_campaign(campaign_id) or {}
+        info = blog_images.upfront(cur) if out_checks["blog"].value else None
+        if info is None:
+            on_generate(e)
+            return
+
+        def pick(fill: bool) -> None:
+            page.pop_dialog()
+            on_generate(e, ai_fill=fill)
+
+        page.show_dialog(ft.AlertDialog(
+            modal=True, title=ft.Text("사진 없이 만들까요?"),
+            content=ft.Text("올린 사진이 없습니다. 그대로 만들면 본문에 '📷 사진 자리'(어떤 사진을 넣으면 좋은지) 표시가 남고, "
+                            "나중에 사진을 올리거나 AI 이미지로 채울 수 있습니다.\n\n"
+                            "• AI 이미지로 채우기: " + blog_images.describe_upfront(info)
+                            + "\n  사람 얼굴·글자는 그리지 않는 그림이며 실제 현장 사진이 아닙니다.\n"
+                            "• 현장 후기라면 실제 사진을 먼저 올리는 것을 권합니다(위 사진 영역)."),
+            actions=[ft.TextButton("사진 먼저 올리기", on_click=lambda _e: page.pop_dialog()),
+                     ft.OutlinedButton("사진 자리 안내만", on_click=lambda _e: pick(False)),
+                     ft.FilledButton("AI 이미지로 채우기", on_click=lambda _e: pick(True))],
+        ))
 
     generate_button.on_click = on_generate_guarded
     budget_warning = repo.budget_message()

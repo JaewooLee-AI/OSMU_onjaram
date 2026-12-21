@@ -131,7 +131,7 @@ def _asset_label(asset: MediaAsset) -> str:
     elif asset.source == "user":
         kind = "내 동영상" if asset.kind == "video" else "내 사진"
     else:
-        kind = "AI 이미지"
+        kind = "AI 영상" if asset.kind == "video" else "AI 이미지"
     dur = f" ({asset.duration:.0f}초)" if asset.kind == "video" and asset.duration > 0 else ""
     return f"{kind} {asset.id}{dur}" + (f" · {asset.original_name}" if asset.original_name else "")
 

@@ -1060,6 +1060,7 @@ def search_assets(
         clauses.append(f"({_VIDEO_SUFFIX_SQL})")
     elif kind == "video":
         clauses.append(f"not ({_VIDEO_SUFFIX_SQL})")
+    # kind == "any": 이미지·동영상 모두(숨긴 항목 보기 등)
     if source in ("user", "ai"):
         clauses.append("source = ?")
         params.append(source)
@@ -1188,14 +1189,14 @@ def vault_stats() -> Dict[str, Any]:
         row = conn.execute(
             f"""
             select
-                sum(case when v then 1 else 0 end) as total,
-                sum(case when v and source = 'user' then 1 else 0 end) as user_count,
-                sum(case when v and source = 'ai' then 1 else 0 end) as ai_count,
-                sum(case when v and is_favorite = 1 then 1 else 0 end) as favorite_count,
+                sum(case when v and img then 1 else 0 end) as total,
+                sum(case when v and img and source = 'user' then 1 else 0 end) as user_count,
+                sum(case when v and img and source = 'ai' then 1 else 0 end) as ai_count,
+                sum(case when v and img and is_favorite = 1 then 1 else 0 end) as favorite_count,
                 coalesce(sum(case when source = 'ai' then cost_usd else 0 end), 0.0) as total_ai_cost_usd,
-                sum(case when v then 0 else 1 end) as hidden_count
-            from (select *, coalesce(is_hidden, 0) = 0 as v from assets)
-            where {_VIDEO_SUFFIX_SQL}
+                sum(case when v then 0 else 1 end) as hidden_count,
+                sum(case when v and not img and source = 'ai' then 1 else 0 end) as ai_video_count
+            from (select *, coalesce(is_hidden, 0) = 0 as v, ({_VIDEO_SUFFIX_SQL}) as img from assets)
             """
         ).fetchone()
     return {
@@ -1204,6 +1205,7 @@ def vault_stats() -> Dict[str, Any]:
         "ai_count": int((row["ai_count"] if row else 0) or 0),
         "favorite_count": int((row["favorite_count"] if row else 0) or 0),
         "total_ai_cost_usd": float((row["total_ai_cost_usd"] if row else 0.0) or 0.0),
+        "ai_video_count": int((row["ai_video_count"] if row else 0) or 0),
         "hidden_count": int((row["hidden_count"] if row else 0) or 0),
     }
 
@@ -1493,7 +1495,9 @@ def log_usage(
     campaign_id: Optional[str] = None,
     seconds: float = 0.0,
     image_size: str = "1K",
+    cost_usd: Optional[float] = None,
 ) -> None:
+    """cost_usd: 호출 측이 단가표로 이미 계산한 금액(예: 해상도별 영상 1초 단가) — 주면 그 값을 그대로 기록한다."""
     campaign_id = campaign_id or current_usage_campaign()
     with get_conn() as conn:
         price = _price_row(conn, vendor, model)
@@ -1509,6 +1513,8 @@ def log_usage(
             cost = (tokens or 0.0) + image_count * unit
         elif cost is None and kind in MEDIA_COST_KINDS:
             cost = media_cost_usd(vendor, model, image_count, seconds)
+        if cost_usd is not None:
+            cost = float(cost_usd)
         # 절감 토큰은 '안 보낸 입력'이라 입력 단가로 셉니다.
         saved_cost = (est_saved_tokens * price["input_per_mtok"] / 1_000_000) if (price and est_saved_tokens) else None
         conn.execute(

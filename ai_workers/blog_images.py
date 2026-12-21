@@ -33,6 +33,25 @@ def plan(campaign: Dict[str, Any]) -> Dict[str, Any]:
             "total_usd": (per * count) if per is not None else None}
 
 
+def upfront(campaign: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """글을 만들기 전에 물어볼지: 올린 사진이 없고 이미지 모델이 있으면 {model, per_image, max_usd, max_count}. 아니면 None.
+    사진 자리 수는 글을 써 봐야 알므로 최대 MAX_IMAGES장 기준 금액을 보인다."""
+    if campaign.get("storage_file_paths"):
+        return None
+    model = repo.resolve_slot_model("image")
+    if model is None:
+        return None
+    per = repo.image_unit_price(model, images.current_image_size())
+    return {"model": model, "per_image": per, "max_count": MAX_IMAGES,
+            "max_usd": (per * MAX_IMAGES) if per is not None else None}
+
+
+def describe_upfront(info: Dict[str, Any]) -> str:
+    cost = (f"예상 최대 ${info['max_usd']:.2f} (약 {info['max_usd'] * repo.get_usd_krw():,.0f}원, 장당 ${info['per_image']:g})"
+            if info.get("max_usd") is not None else "단가 미등록")
+    return f"글을 다 쓴 뒤 사진 자리(최대 {info['max_count']}곳)를 AI 이미지로 바로 채웁니다 · 모델 {info['model']['display_name']} · {cost}"
+
+
 def describe(est: Dict[str, Any]) -> str:
     if est["slots"] == 0:
         return "AI 이미지를 넣을 '사진 자리'가 없습니다(사진을 이미 넣었거나 서식 강도가 '없음'입니다)."
@@ -58,9 +77,17 @@ def caption_for(hint_caption: str) -> str:
     return f"{base} (AI로 만든 이미지)" if base else "AI로 만든 이미지"
 
 
+def slot_captions(campaign: Dict[str, Any]) -> list:
+    """AI로 채울 사진 자리의 설명(앞에서부터 MAX_IMAGES곳) — 확인 창에서 사용자가 고쳐 쓸 수 있게 보여 준다."""
+    slots = formatting.open_photo_hints(campaign.get("content") or "", campaign.get("content_format"))
+    return [(h.get("caption") or "").strip() for h in slots[:MAX_IMAGES]]
+
+
 def generate(campaign_id: str, generate_fn: Optional[images.GenerateFn] = None, progress: Progress = None,
-             rng: Optional[random.Random] = None) -> Dict[str, Any]:
-    """사진 자리에 AI 이미지를 만들어 넣고 글에 저장합니다. 반환: {"made": n, "failed": [(번호, 오류)]}."""
+             rng: Optional[random.Random] = None, scenes: Optional[Dict[int, str]] = None) -> Dict[str, Any]:
+    """사진 자리에 AI 이미지를 만들어 넣고 글에 저장합니다. 반환: {"made": n, "failed": [(번호, 오류)]}.
+    `scenes`: {자리 순서(0부터): 사용자가 직접 쓴 장면 설명} — 그 자리는 자동 장소·빛·시점 없이 쓴 그대로(안전 규칙은 붙임)."""
+    scenes = {int(k): v.strip() for k, v in (scenes or {}).items() if (v or "").strip()}
     campaign = repo.get_campaign(campaign_id) or {}
     est = plan(campaign)
     result: Dict[str, Any] = {"made": 0, "failed": []}
@@ -83,9 +110,12 @@ def generate(campaign_id: str, generate_fn: Optional[images.GenerateFn] = None, 
         for n, hint in enumerate(slots, 1):
             if progress:
                 progress(f"AI 이미지 만드는 중… ({n}/{len(slots)})")
+            own = scenes.get(n - 1)
             try:
                 variation = picker.next()
-                data, ext, usage = generate_fn(model["model_id"], build_prompt(hint.get("caption", ""), variation=variation), ASPECT)
+                prompt = (image_variety.compose_custom(own, images.DEFAULT_STYLE, images.SAFETY_RULE) if own
+                          else build_prompt(hint.get("caption", ""), variation=variation))
+                data, ext, usage = generate_fn(model["model_id"], prompt, ASPECT)
             except Exception as exc:  # noqa: BLE001
                 result["failed"].append((n, f"{type(exc).__name__}: {str(exc)[:120]}"))
                 break   # 앞 자리부터 차례로 채우므로, 한 장이 실패하면 거기서 멈춰 그림과 자리 설명이 어긋나지 않게 한다
@@ -96,12 +126,12 @@ def generate(campaign_id: str, generate_fn: Optional[images.GenerateFn] = None, 
                     source="ai",
                     category="블로그",
                     tags=["블로그", "AI"],
-                    prompt=image_variety.summary(hint.get("caption") or "", variation)[:240],
+                    prompt=(image_variety.custom_summary(own) if own else image_variety.summary(hint.get("caption") or "", variation))[:240],
                     model_id=model["model_id"],
                     cost_usd=est["per_image"],
                 )
             )
-            captions.append(caption_for(hint.get("caption", "")))
+            captions.append(caption_for(own[:80] if own else hint.get("caption", "")))
             repo.log_usage("image", vendor=model["vendor"], model=model["model_id"], image_count=1,
                            est_input_tokens=int(usage.get("in", 0)), est_output_tokens=int(usage.get("out", 0)), note="blog-image",
                            image_size=est.get("size", "1K"))

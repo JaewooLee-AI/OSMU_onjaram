@@ -32,7 +32,7 @@ STATE_KEY = "google_catalog"
 SNAPSHOT_KEY = "google_pricing_snapshot"
 DRIFT_RATIO = 3.0            # 단가가 예전의 3배 넘게 오르거나 1/3 밑으로 내리면 잘못 읽은 것으로 본다
 MIN_MODEL_SHARE = 0.5        # 읽은 모델 수가 예전의 절반 밑이면 표가 깨진 것으로 본다
-_PRICE_KEYS = ("input", "output", "per_image", "per_image_2k")
+_PRICE_KEYS = ("input", "output", "per_image", "per_image_2k", "per_second")
 
 _MONTHS = {m: i for i, m in enumerate(
     ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november",
@@ -42,6 +42,11 @@ _SECTION_RE = re.compile(r"^## (.+?)\s*(?:\{% id=\"[^\"]*\" %\}|\{#[^}]+\})\s*$"
 _ID_RE = re.compile(r"\*\[`([a-z0-9][a-z0-9.\-]*)`\]")
 _PRICE_RE = re.compile(r"\$([0-9]+(?:\.[0-9]+)?)")
 _IMAGE_ANY_RE = re.compile(r"\$([0-9]+(?:\.[0-9]+)?) per image")
+# 영상 모델(Omni): 출력 칸 "$12.00 (video)*" + 각주 "5,792 tokens per second of 720p video … $0.023/s for 360p at 1,931 tokens/s …"
+_VIDEO_OUT_RE = re.compile(r"\$([0-9]+(?:\.[0-9]+)?)\s*\(video\)")
+_VIDEO_720_RE = re.compile(r"([\d,]+) tokens per second of 720p")
+_VIDEO_RES_RE = re.compile(r"for (\d{3,4}p|4K)[^;)]*? at ([\d,]+) tokens/s")
+VIDEO_RESOLUTIONS = ("360p", "720p", "1080p")      # 앱에서 고를 수 있는 영상 해상도(4K는 쇼츠에 필요 없음)
 _SHUTDOWN_RE = re.compile(
     r"deprecated\]?(?:\([^)]*\))?(?:\s|>)+and(?:\s|>)+will(?:\s|>)+be(?:\s|>)+shut(?:\s|>)+down(?:\s|>)+on(?:\s|>)+" + _DATE,
     re.S,
@@ -190,10 +195,31 @@ def parse_pricing(text: str, today: Optional[_dt.date] = None) -> Dict[str, Dict
                     # 이미지 모델: 출력 칸 첫 줄 "$3 (text and thinking)"이 글자·추론 출력 단가
                     text_seg = next((s for s in segs if "text" in s["text"].lower()), None)
                     entry["output"] = text_seg["value"] if text_seg else None
+        entry.update(_video_prices(body))
         entry["schedule"] = [{"from": d.isoformat(), **v} for d, v in sorted(changes.items())]
         for mid in ids:
             result.setdefault(mid, dict(entry))
     return result
+
+
+def _video_prices(body: str) -> Dict[str, Any]:
+    """영상 모델 단가: 출력 '(video)' 100만 토큰당 단가 × 각주의 해상도별 초당 토큰 → 1초 단가.
+    {"per_second": 720p 1초 단가, "per_second_res": {"360p": …, "720p": …, "1080p": …}}. 못 읽으면 빈 dict(값을 지어내지 않음)."""
+    flat = re.sub(r"\s+", " ", body)
+    out = _VIDEO_OUT_RE.search(flat)
+    if not out:
+        return {}
+    per_m = float(out.group(1))
+    tokens: Dict[str, int] = {}
+    m720 = _VIDEO_720_RE.search(flat)
+    if m720:
+        tokens["720p"] = int(m720.group(1).replace(",", ""))
+    for res, tok in _VIDEO_RES_RE.findall(flat):
+        tokens.setdefault(res, int(tok.replace(",", "")))
+    res_prices = {r: round(per_m * tokens[r] / 1e6, 4) for r in VIDEO_RESOLUTIONS if r in tokens}
+    if "720p" not in res_prices:
+        return {}
+    return {"per_second": res_prices["720p"], "per_second_res": res_prices}
 
 
 # --- 쓸 수 있는 모델 목록 -------------------------------------------------------
@@ -214,7 +240,7 @@ def list_available(api_key: str) -> List[str]:
 # --- 추천 규칙 ----------------------------------------------------------------
 
 # 슬롯 → 이름 규칙(앞에서부터 우선). 정식 버전이 있으면 미리보기(preview)는 고르지 않습니다.
-# 블로그·사진 분석 슬롯은 비워 두면 기본 글쓰기 모델을 따르므로 추천하지 않습니다. 영상(Omni)은 아직 호출 코드가 없어 제외.
+# 블로그·사진 분석 슬롯은 비워 두면 기본 글쓰기 모델을 따르므로 추천하지 않습니다. 영상은 Omni(쇼츠 표지 AI 영상, cards/ai_video.py).
 RULES = {
     "text": [r"^gemini-[\d.]+-flash$", r"^gemini-[\d.]+-flash-lite$"],
     "image": [
@@ -224,8 +250,9 @@ RULES = {
         r"^gemini-[\d.]+-pro-image$",
     ],
     "tts": [r"^gemini-[\d.]+-flash-tts$", r"^gemini-[\d.]+-flash-lite-tts$"],
+    "video": [r"^gemini-omni-[\d.]+-flash$"],
 }
-SLOT_NEEDS = {"text": "text", "image": "image", "tts": "tts"}
+SLOT_NEEDS = {"text": "text", "image": "image", "tts": "tts", "video": "video"}
 _EXCLUDE = (
     "live", "transcribe", "translate", "embedding", "robotics",
     "native-audio", "omni", "lyria", "gemma", "genie", "decision",
@@ -237,7 +264,7 @@ def _is_image_model(model_id: str) -> bool:
 
 
 def _version(model_id: str) -> tuple:
-    m = re.search(r"(?:gemini-nano-banana-|gemini-)([\d.]+)", model_id)
+    m = re.search(r"(?:gemini-nano-banana-|gemini-omni-|gemini-)([\d.]+)", model_id)
     return tuple(int(x) for x in m.group(1).split(".") if x.isdigit()) if m else ()
 
 
@@ -253,7 +280,9 @@ def candidates(
     """그 슬롯에 고를 수 있는 모델(가격표에 있고, 키로 쓸 수 있는 것). 추천 순서대로."""
     pool = [m for m in priced if not any(x in m for x in _EXCLUDE) and not priced[m].get("shutdown")]
     need = SLOT_NEEDS[slot]
-    if need == "image":
+    if need == "video":
+        pool = [m for m in priced if "omni" in m and not priced[m].get("shutdown")]
+    elif need == "image":
         pool = [m for m in pool if priced[m].get("per_image") is not None or _is_image_model(m)]
         if include_unpriced and available:
             for m in available:
@@ -344,6 +373,8 @@ FORMAT_MESSAGE = ("⚠️ Google 가격표 형식이 바뀌어 단가를 제대�
 def _complete(slot: str, p: Optional[Dict[str, Any]]) -> bool:
     if not p or p.get("input") is None:
         return False
+    if SLOT_NEEDS[slot] == "video":
+        return p.get("per_second") is not None
     return p.get("per_image") is not None if SLOT_NEEDS[slot] == "image" else p.get("output") is not None
 
 
@@ -405,7 +436,7 @@ def drift_problems(priced: Dict[str, Dict[str, Any]], previous: Optional[Dict[st
         for k, was in old.items():
             now = new.get(k)
             if now is None:
-                if k == "per_image_2k" or (k == "per_image" and new.get("input") is not None):
+                if k in ("per_image_2k", "per_second") or (k == "per_image" and new.get("input") is not None):
                     out.append((m, f"{m}의 {_KEY_NAMES[k]} 단가를 이번에 읽지 못했습니다({since}에는 ${was:g})."))
                 continue
             if was and (now > was * DRIFT_RATIO or now < was / DRIFT_RATIO):
@@ -413,7 +444,7 @@ def drift_problems(priced: Dict[str, Dict[str, Any]], previous: Optional[Dict[st
     return out
 
 
-_KEY_NAMES = {"input": "입력", "output": "출력", "per_image": "이미지(1K)", "per_image_2k": "이미지(2K)"}
+_KEY_NAMES = {"input": "입력", "output": "출력", "per_image": "이미지(1K)", "per_image_2k": "이미지(2K)", "per_second": "영상 1초(720p)"}
 
 
 def failure_message(problems: List[str]) -> str:
@@ -431,15 +462,18 @@ def price_line(p: Optional[Dict[str, Any]]) -> str:
     if not p:
         return "단가를 읽지 못했습니다 — 단가 미등록"
     parts = []
-    if p.get("input") is not None:
+    if p.get("input") is not None and p.get("per_second") is None:
         parts.append(f"입력 ${p['input']:g}")
     if p.get("per_image") is not None:
         parts.append(f"이미지 1장(1K) ${p['per_image']:g}")
         if p.get("per_image_2k") is not None and p["per_image_2k"] != p["per_image"]:
             parts.append(f"2K ${p['per_image_2k']:g}")
-    if p.get("output") is not None:
+    if p.get("per_second") is not None:
+        res = p.get("per_second_res") or {}
+        parts.append("영상 1초 " + " · ".join(f"{r} ${v:g}" for r, v in res.items()) if res else f"영상 1초(720p) ${p['per_second']:g}")
+    elif p.get("output") is not None:
         parts.append(f"{'글자 출력' if p.get('per_image') is not None else '출력'} ${p['output']:g}")
-    text = " · ".join(parts) + (" (100만 토큰당)" if p.get("input") is not None else "")
+    text = " · ".join(parts) + (" (100만 토큰당)" if p.get("input") is not None and p.get("per_second") is None else "")
     if p.get("shutdown"):
         text += f"\n  ⚠️ {p['shutdown']} 서비스 종료 예정"
     for ch in p.get("schedule") or []:
@@ -484,6 +518,7 @@ def apply(choices: Dict[str, Optional[str]], priced: Dict[str, Dict[str, Any]], 
         options["price_schedule"] = p.get("schedule") or []
         options["price_source"] = f"{PRICING_URL} ({today.isoformat()} 불러옴)"
         _set_2k(options, p)
+        _set_video(options, p)
         note = (
             f"공식 가격표에서 자동으로 불러옴 ({today.isoformat()})"
             if p
@@ -491,7 +526,7 @@ def apply(choices: Dict[str, Optional[str]], priced: Dict[str, Dict[str, Any]], 
         )
         ref = repo.upsert_model("google", model_id, display_name=p.get("name") or model_id, capabilities=caps,
                                 enabled=True, per_image=p.get("per_image"),
-                                per_second=(existing or {}).get("per_second"),
+                                per_second=p.get("per_second") if p.get("per_second") is not None else (existing or {}).get("per_second"),
                                 note=note, options=options,
                                 model_ref=(existing or {}).get("id"))
         if p:
@@ -512,6 +547,12 @@ def _set_2k(options: Dict[str, Any], p: Dict[str, Any]) -> None:
         options.pop("per_image_2k", None)
 
 
+def _set_video(options: Dict[str, Any], p: Dict[str, Any]) -> None:
+    """영상 모델의 해상도별 1초 단가를 모델 옵션에 둔다(가격표에서 읽은 값만)."""
+    if p.get("per_second_res"):
+        options["per_second_res"] = p["per_second_res"]
+
+
 def refresh_registered(priced: Dict[str, Dict[str, Any]], today: Optional[_dt.date] = None) -> int:
     """이미 등록된 Google 모델의 단가를 새 가격표로 갱신합니다. 갱신한 모델 수."""
     from core import repo
@@ -527,9 +568,10 @@ def refresh_registered(priced: Dict[str, Dict[str, Any]], today: Optional[_dt.da
         options["price_schedule"] = p.get("schedule") or []
         options["price_source"] = f"{PRICING_URL} ({today.isoformat()} 불러옴)"
         _set_2k(options, p)
+        _set_video(options, p)
         repo.upsert_model("google", m["model_id"], display_name=m["display_name"], capabilities=m["capabilities"],
                           enabled=m["enabled"], per_image=p.get("per_image") if p.get("per_image") is not None else m.get("per_image"),
-                          per_second=m.get("per_second"), note=m.get("note") or "", options=options, model_ref=m["id"])
+                          per_second=p.get("per_second") if p.get("per_second") is not None else m.get("per_second"), note=m.get("note") or "", options=options, model_ref=m["id"])
         _save_price("google", m["model_id"], p)
         n += 1
     repo.set_app_state(STATE_KEY, {"fetched": today.isoformat()})

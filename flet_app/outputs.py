@@ -139,8 +139,9 @@ def plan_for_campaign(campaign_id: str, type_id: Optional[str] = None, design_id
 
 
 def run_outputs(campaign_id: str, outputs: List[str], one_card: bool = False, use_ai: Optional[bool] = None,
-                progress: Progress = None) -> Dict[str, object]:
-    """고른 산출물을 차례로 만듭니다. 반환: 만든 것·건너뛴 것을 담은 요약(화면 문구용)."""
+                progress: Progress = None, after_blog: Optional[Callable[[Dict[str, object]], None]] = None) -> Dict[str, object]:
+    """고른 산출물을 차례로 만듭니다. 반환: 만든 것·건너뛴 것을 담은 요약(화면 문구용).
+    after_blog(result): 블로그를 쓴 뒤·카드를 만들기 전에 부름(예: 사진 자리를 AI 이미지로 채워 카드도 그 그림을 쓰게)."""
     # 화면 모듈의 저장·그리기 함수를 쓴다(같은 파일 형식을 한곳에서 관리하려고).
 
     chosen = [k for k in OUTPUT_KEYS if k in outputs]
@@ -152,6 +153,8 @@ def run_outputs(campaign_id: str, outputs: List[str], one_card: bool = False, us
         _say(progress, "블로그 글을 만드는 중…")
         run_pipeline(campaign_id, progress=progress)
         result["made"].append("블로그")
+        if after_blog is not None:
+            after_blog(result)
 
     if "cards" in chosen or "shorts" in chosen:
         if "blog" in chosen:
@@ -195,6 +198,8 @@ def _make_cards(campaign_id: str, chosen: List[str], one_card: bool, use_ai: Opt
         with repo.usage_scope(campaign_id):
             scenes, srep = shorts_script.convert(sb, campaign.get("brand_kit_id"), default_shorts_seconds(), use_llm=bool(use_ai))
         shorts_script.apply_to_storyboard(sb, scenes)
+        from cards import ai_video
+        ai_video.reattach(sb)
         save_storyboard(campaign_id, sb)
         result["notes"] += list(srep.get("warnings") or [])
         result["made"].append(f"쇼츠 대본 {len(scenes)}장면")

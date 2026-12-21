@@ -75,3 +75,29 @@ def test_failure_stops_and_keeps_remaining_slots(monkeypatch):
 def test_no_model_means_disabled_message():
     est = {"slots": 2, "count": 2, "model": None, "per_image": None, "total_usd": None}
     assert "이미지 생성" in blog_images.describe(est)
+
+
+def test_user_written_scene_is_used_as_is_without_variation_axes(monkeypatch):
+    """확인 창에서 고쳐 쓴 자리는 쓴 그대로(장소·빛·시점 자동 축 없이), 안전 규칙은 붙고, 사진 설명도 그 문장으로."""
+    cid = _campaign()
+    monkeypatch.setattr(blog_images, "plan", lambda c: {"slots": 2, "count": 2, "model": {"vendor": "google", "model_id": "m", "display_name": "m"},
+                                                          "per_image": None, "total_usd": None})
+    prompts = []
+    blog_images.generate(cid, generate_fn=lambda m, p, a: (prompts.append(p), (_png(), ".png", {}))[1],
+                         scenes={1: "바닷가 노을 아래 빈 벤치"})
+    assert "Setting:" in prompts[0] and "Setting:" not in prompts[1]
+    assert "바닷가 노을 아래 빈 벤치" in prompts[1] and "NO TEXT" in prompts[1] and "written by the user" in prompts[1]
+    caps = [i["caption"] for i in repo.get_campaign(cid)["content_format"]["items"] if i["type"] == "photo_caption"]
+    assert caps == ["따뜻한 햇살이 드는 창가 (AI로 만든 이미지)", "바닷가 노을 아래 빈 벤치 (AI로 만든 이미지)"]
+    assert blog_images.slot_captions(repo.get_campaign(cid)) == []          # 다 채웠으면 남은 자리 없음
+
+
+def test_upfront_question_only_without_photos_and_with_an_image_model():
+    cid = _campaign()
+    assert blog_images.upfront(repo.get_campaign(cid)) is None              # 이미지 모델이 없으면 묻지 않음
+    repo.set_slot("image", repo.upsert_model("google", "img-x", "이미지", ["image"], per_image=0.04))
+    info = blog_images.upfront(repo.get_campaign(cid))
+    assert info["max_count"] == blog_images.MAX_IMAGES and abs(info["max_usd"] - 0.16) < 1e-9
+    assert "최대 4곳" in blog_images.describe_upfront(info) and "$0.16" in blog_images.describe_upfront(info)
+    repo.update_campaign(cid, storage_file_paths=["202612/a.jpg"])
+    assert blog_images.upfront(repo.get_campaign(cid)) is None              # 사진을 올렸으면 묻지 않음

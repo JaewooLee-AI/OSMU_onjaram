@@ -141,7 +141,8 @@
     },
     "gemini-omni-1.2-flash": {
       "input": 1.5,
-      "output": 9.0
+      "output": 9.0,
+      "per_second": 0.0695
     },
     "gemini-robotics-er-2-preview": {
       "input": 1.0,
