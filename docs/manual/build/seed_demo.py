@@ -96,11 +96,16 @@ repo.update_campaign(c["id"], brand_kit_id=b2b, post_type="review", title="", we
 from core.crypto_utils import encrypt_api_key
 repo.upsert_llm_setting("google", "gemini-3.8-flash", encrypt_api_key("manual-demo-not-a-real-key"))
 
+SLEEP = ("안녕하세요, 마음성장파트너 주식회사 온자람입니다.\n\n잠들기 어려운 밤이 이어지면 낮 동안의 컨디션도 흔들립니다.\n\n"
+         "## 1. 잠들기 전 습관 바꾸기\n잠들기 전 30분은 화면을 멀리하고 조명을 낮춰 봅니다.\n")
 d = repo.insert_campaign(source_type="manual", status="awaiting_media", memo="불면 — 잠들기 전 습관")
 repo.update_campaign(
     d["id"], brand_kit_id=b2c, status="draft", title="잠이 오지 않는 밤, 이렇게 해 보세요",
-    content="안녕하세요, 마음성장파트너 주식회사 온자람입니다.\n\n잠들기 어려운 밤이 이어지면 낮 동안의 컨디션도 흔들립니다.\n",
-    post_type="column",
+    content=SLEEP, post_type="column",
+    content_format={"items": [{"id": 1, "type": "photo_hint", "after": "잠들기 어려운 밤이 이어지면 낮 동안의 컨디션도 흔들립니다.",
+                               "caption": "불을 낮춘 조용한 침실, 창가의 은은한 스탠드 불빛"},
+                              {"id": 2, "type": "photo_hint", "after": "잠들기 전 30분은 화면을 멀리하고 조명을 낮춰 봅니다.",
+                               "caption": "따뜻한 차 한 잔과 펼쳐 둔 책이 놓인 협탁"}]},
     guardrail_report={"compliance_pass": False, "score": 68,
                       "llm_issues": ["'이 방법이면 불면이 사라집니다'처럼 효과를 단정하는 표현이 있습니다"]},
 )
