@@ -46,6 +46,10 @@ def _in_loop() -> bool:
         return False
 
 
+class VoiceUnavailable(RuntimeError):
+    """모든 장면의 음성 합성이 실패함 — 음악만 든(목소리 없는) 쇼츠를 만들지 않고 멈춘다."""
+
+
 class ShortsRendererService:
     """쇼츠/릴스 (9:16, 1080x1920) 비디오 렌더링 서비스
 
@@ -1063,6 +1067,12 @@ class ShortsRendererService:
                         "-t", f"{est_duration:.2f}", wav], check=True, **ffmpeg_tools.no_window())
         return wav, "silent"
 
+    def _voice_failure_message(self) -> str:
+        reasons = [w for w in self.last_warnings if "음성" in w or "TTS" in w]
+        msg = ("목소리를 만들지 못해 쇼츠를 멈췄습니다(음악만 든 영상을 만들지 않음). "
+               "설정 → 🤖 AI 연결·모델에서 음성 모델과 Google 키를 확인하고, 인터넷 연결을 확인한 뒤 다시 만들어 주세요.")
+        return msg + (" 원인: " + " / ".join(reasons) if reasons else "")
+
     def _silent_scenes(self, scenes: List[ShortsScene], work_dir: str) -> List[str]:
         """장면마다 예상 길이(대본 글자 수 기준)만큼의 무음 파일. 움직임·전환 효과를 보려는 테스트용입니다."""
         outs = []
@@ -1130,12 +1140,17 @@ class ShortsRendererService:
             files = await self._gemini_tts(scenes, work_dir)
         if files is None:
             engines, files = set(), []
+            spoken = [i for i, s in enumerate(scenes) if s.narration_script.strip()]
             for i, scene in enumerate(scenes):
                 path, engine = await asyncio.to_thread(
                     self._free_tts_scene, scene.narration_script.strip(), os.path.join(work_dir, f"scene_{i:02d}"),
                     max(1.0, scene.duration_seconds))
                 engines.add(engine)
                 files.append(path)
+                if engine == "silent" and i == (spoken[0] if spoken else -1):
+                    # 대본이 있는 첫 장면부터 무료 음성까지 실패 = 음성을 만들 수 없는 상태(gTTS 없음·인터넷 끊김 등).
+                    # 나머지를 다 돌려 보지 않고 바로 멈춘다 — 목소리 없는 영상을 성공처럼 내놓지 않게.
+                    raise VoiceUnavailable(self._voice_failure_message())
             self.last_tts_engine = ", ".join(sorted(engines))
             if "silent" in engines:
                 self.last_warnings.append("음성 합성 실패 구간은 무음 처리됨")

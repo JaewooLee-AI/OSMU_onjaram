@@ -113,23 +113,40 @@ def test_tri_shorts_mp4_is_1080x1920_with_audio_and_logs_voice(tmp_path):
     assert any(u["kind"] == "tts" for u in repo.recent_usage(10))
 
 
+def _silent_wav(out_base, est):
+    wav = out_base + ".wav"
+    subprocess.run([ffmpeg_tools.ffmpeg(), "-y", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", "1.5", wav], check=True)
+    return wav
+
+
 @pytest.mark.skipif(not ffmpeg_tools.available(), reason="FFmpeg 없음")
-def test_shorts_falls_back_with_visible_warning_when_no_tts_model(tmp_path, monkeypatch):
-    """음성 모델이 없으면 무료 음성(또는 무음)으로 대체하고 그 사실을 경고로 남긴다 — 조용히 넘어가지 않는다."""
+def test_shorts_stops_when_no_voice_can_be_made(tmp_path, monkeypatch):
+    """음성 모델도 무료 음성도 안 되면 음악만 든(목소리 없는) 영상을 만들지 않고 원인을 담아 멈춘다."""
+    from cards.shorts_renderer import VoiceUnavailable
     monkeypatch.setattr(ShortsRendererService, "_free_tts_scene",
-                        lambda self, text, out_base, est: (self._silent(out_base, est), "silent"), raising=False)
+                        lambda self, text, out_base, est: (_silent_wav(out_base, est), "silent"))
     sb = _cards(count=3)
     scenes, _ = shorts_script.convert(sb, seconds=15)
     shorts_script.apply_to_storyboard(sb, scenes)
     renderer = ShortsRendererService(export_dir=str(tmp_path))
+    with pytest.raises(VoiceUnavailable) as err:
+        asyncio.run(renderer.render_shorts_video(sb, options=ShortsOptions(frame_style="tri", music="x.mp3")))
+    assert "목소리" in str(err.value) and "음성 내레이션" in str(err.value)      # 원인(음성 모델 없음)을 같이 보인다
+    assert not list(tmp_path.glob("*.mp4")) and not os.path.exists(tmp_path / "_work")
 
-    def silent(out_base, est):
-        wav = out_base + ".wav"
-        subprocess.run([ffmpeg_tools.ffmpeg(), "-y", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", "1.5", wav], check=True)
-        return wav
-    renderer._silent = silent
+
+@pytest.mark.skipif(not ffmpeg_tools.available(), reason="FFmpeg 없음")
+def test_shorts_falls_back_to_free_voice_with_visible_warning(tmp_path, monkeypatch):
+    """음성 모델이 없어도 무료 음성이 되면 만들고, 그 사실을 경고로 남긴다 — 조용히 넘어가지 않는다."""
+    monkeypatch.setattr(ShortsRendererService, "_free_tts_scene",
+                        lambda self, text, out_base, est: (_silent_wav(out_base, est), "gtts"))
+    sb = _cards(count=3)
+    scenes, _ = shorts_script.convert(sb, seconds=15)
+    shorts_script.apply_to_storyboard(sb, scenes)
+    renderer = ShortsRendererService(export_dir=str(tmp_path))
     mp4 = asyncio.run(renderer.render_shorts_video(sb, options=ShortsOptions(frame_style="tri")))
     assert os.path.exists(mp4) and any("음성 내레이션" in w and "무료 음성" in w for w in renderer.last_warnings)
+    assert any("gTTS" in w for w in renderer.last_warnings)
 
 
 def test_ffmpeg_resolution_prefers_env_then_bundled(tmp_path, monkeypatch):
