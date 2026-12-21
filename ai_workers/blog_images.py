@@ -10,10 +10,11 @@
 """
 from __future__ import annotations
 
+import random
 from typing import Any, Callable, Dict, Optional
 
 from ai_workers import formatting
-from cards import images
+from cards import image_variety, images
 from core import repo, storage
 
 MAX_IMAGES = 4
@@ -26,8 +27,9 @@ def plan(campaign: Dict[str, Any]) -> Dict[str, Any]:
     slots = formatting.open_photo_hints(campaign.get("content") or "", campaign.get("content_format"))
     count = min(len(slots), MAX_IMAGES)
     model = repo.resolve_slot_model("image")
-    per = model.get("per_image") if model else None
-    return {"slots": len(slots), "count": count, "model": model, "per_image": per,
+    size = images.current_image_size()
+    per = repo.image_unit_price(model, size)
+    return {"slots": len(slots), "count": count, "model": model, "per_image": per, "size": size,
             "total_usd": (per * count) if per is not None else None}
 
 
@@ -39,13 +41,15 @@ def describe(est: Dict[str, Any]) -> str:
     name = est["model"]["display_name"]
     more = f" (사진 자리 {est['slots']}곳 중 앞의 {est['count']}곳)" if est["slots"] > est["count"] else ""
     if est["total_usd"] is None:
-        return f"AI 이미지 {est['count']}장{more} · 모델 {name} · 단가 미등록(⚙️ 설정 → 🤖 AI 연결·모델에서 입력하면 예상 금액이 보입니다)"
-    return f"AI 이미지 {est['count']}장{more} · 모델 {name} · 예상 ${est['total_usd']:.3f} (장당 ${est['per_image']:g})"
+        return f"AI 이미지 {est['count']}장{more} · 모델 {name} · {images.unpriced_note(est)}"
+    return f"AI 이미지 {est['count']}장{more} · 모델 {name} · 예상 ${est['total_usd']:.3f} (장당 {est.get('size', '1K')} ${est['per_image']:g})"
 
 
-def build_prompt(caption: str) -> str:
+def build_prompt(caption: str, slot_index: int = 0, variation: Optional[image_variety.Variation] = None) -> str:
+    """사진 자리 설명 + 장소·빛·시점(장마다 다르게). `slot_index`는 예전 호출과의 호환용."""
     scene = (caption or "").strip() or "차분하고 따뜻한 분위기의 장면"
-    return f"Scene: {scene}\nStyle: {images.DEFAULT_STYLE}\n{images.SAFETY_RULE}"
+    variation = variation or image_variety.Picker().next()
+    return image_variety.compose(scene, variation, images.DEFAULT_STYLE, images.SAFETY_RULE)
 
 
 def caption_for(hint_caption: str) -> str:
@@ -54,7 +58,8 @@ def caption_for(hint_caption: str) -> str:
     return f"{base} (AI로 만든 이미지)" if base else "AI로 만든 이미지"
 
 
-def generate(campaign_id: str, generate_fn: Optional[images.GenerateFn] = None, progress: Progress = None) -> Dict[str, Any]:
+def generate(campaign_id: str, generate_fn: Optional[images.GenerateFn] = None, progress: Progress = None,
+             rng: Optional[random.Random] = None) -> Dict[str, Any]:
     """사진 자리에 AI 이미지를 만들어 넣고 글에 저장합니다. 반환: {"made": n, "failed": [(번호, 오류)]}."""
     campaign = repo.get_campaign(campaign_id) or {}
     est = plan(campaign)
@@ -72,19 +77,34 @@ def generate(campaign_id: str, generate_fn: Optional[images.GenerateFn] = None, 
     slots = formatting.open_photo_hints(campaign.get("content") or "", campaign.get("content_format"))[:est["count"]]
     made_paths = []
     captions = []
+    # 최근에 만든 AI 그림의 장소·빛·시점은 피하고, 이번 글의 사진 자리끼리도 겹치지 않게 고른다.
+    picker = image_variety.Picker(rng=rng, avoid=images.recent_ai_prompts())
     with repo.usage_scope(campaign_id):
         for n, hint in enumerate(slots, 1):
             if progress:
                 progress(f"AI 이미지 만드는 중… ({n}/{len(slots)})")
             try:
-                data, ext, usage = generate_fn(model["model_id"], build_prompt(hint.get("caption", "")), ASPECT)
+                variation = picker.next()
+                data, ext, usage = generate_fn(model["model_id"], build_prompt(hint.get("caption", ""), variation=variation), ASPECT)
             except Exception as exc:  # noqa: BLE001
                 result["failed"].append((n, f"{type(exc).__name__}: {str(exc)[:120]}"))
                 break   # 앞 자리부터 차례로 채우므로, 한 장이 실패하면 거기서 멈춰 그림과 자리 설명이 어긋나지 않게 한다
-            made_paths.append(storage.save_upload(data, f"AI_blog_{n}{ext}"))
+            made_paths.append(
+                storage.save_upload(
+                    data,
+                    f"AI_blog_{n}{ext}",
+                    source="ai",
+                    category="블로그",
+                    tags=["블로그", "AI"],
+                    prompt=image_variety.summary(hint.get("caption") or "", variation)[:240],
+                    model_id=model["model_id"],
+                    cost_usd=est["per_image"],
+                )
+            )
             captions.append(caption_for(hint.get("caption", "")))
             repo.log_usage("image", vendor=model["vendor"], model=model["model_id"], image_count=1,
-                           est_input_tokens=int(usage.get("in", 0)), est_output_tokens=int(usage.get("out", 0)), note="blog-image")
+                           est_input_tokens=int(usage.get("in", 0)), est_output_tokens=int(usage.get("out", 0)), note="blog-image",
+                           image_size=est.get("size", "1K"))
             result["made"] += 1
     if not made_paths:
         return result

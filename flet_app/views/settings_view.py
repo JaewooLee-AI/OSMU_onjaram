@@ -41,7 +41,7 @@ from flet_app.kit_picker import kit_dropdown
 from flet_app.views.model_registry_view import build_models_tab
 from flet_app.views.card_types_view import build_card_types_tab
 from flet_app.state import FONT_SCALE_STATE_KEY, AppState
-from flet_app.theme import BRAND_COLORS, MAX_FONT_SCALE, MIN_FONT_SCALE, fs, stat_card
+from flet_app.theme import BRAND_COLORS, FONT_SEMIBOLD, MAX_FONT_SCALE, MIN_FONT_SCALE, SURFACE, fs, page_header, stat_card
 
 
 def _saved_badge(encrypted_blob: str, updated_at: str | None) -> str:
@@ -2013,7 +2013,7 @@ def _build_transfer_tab(page: ft.Page, scale: float) -> ft.Control:
     import_pw = ft.TextField(label="내보낼 때 정한 비밀번호 (API 키를 가져올 때)", password=True,
                              can_reveal_password=True, width=420, visible=False)
     import_status = ft.Text("", size=fs(12, scale), selectable=True)
-    import_button = ft.FilledButton("📥 이 PC에 가져오기", disabled=True)
+    import_button = ft.FilledButton("이 PC에 가져오기", icon=ft.Icons.DOWNLOAD, disabled=True)
 
     def _safe_update(control) -> None:
         try:
@@ -2101,23 +2101,25 @@ def _build_transfer_tab(page: ft.Page, scale: float) -> ft.Control:
                 size=fs(12, scale), color=BRAND_COLORS["text_muted"],
             ),
             ft.Text(f"옮기지 않는 것: {transfer.NOT_TRANSFERRED}.", size=fs(11, scale), color=BRAND_COLORS["text_muted"]),
-            ft.Text("📤 내보내기 (기준 PC)", weight=ft.FontWeight.BOLD, size=fs(14, scale)),
+            ft.Row([ft.Icon(ft.Icons.UPLOAD_OUTLINED, size=16, color=BRAND_COLORS["primary"]),
+                    ft.Text("내보내기 (기준 PC)", font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD, size=fs(14, scale))], spacing=6),
             *export_checks.values(),
             ft.Row([export_pw, export_pw2], wrap=True),
             _warn_box(
                 "API 키는 이 비밀번호로 암호화되어 파일에 들어갑니다. 파일과 비밀번호를 모두 가진 사람은 키를 쓸 수 있으니, "
                 "비밀번호는 파일과 다른 경로(전화·대면 등)로 알려 주세요. 브랜드 킷·회사 설정은 암호화하지 않습니다.", scale,
             ),
-            ft.FilledButton("📤 파일로 내보내기", on_click=on_export),
+            ft.FilledButton("파일로 내보내기", icon=ft.Icons.UPLOAD_FILE, on_click=on_export),
             export_status,
-            ft.Divider(),
-            ft.Text("📥 가져오기 (받는 PC)", weight=ft.FontWeight.BOLD, size=fs(14, scale)),
+            ft.Divider(color=SURFACE["border"]),
+            ft.Row([ft.Icon(ft.Icons.DOWNLOAD_OUTLINED, size=16, color=BRAND_COLORS["primary"]),
+                    ft.Text("가져오기 (받는 PC)", font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD, size=fs(14, scale))], spacing=6),
             ft.Text(
                 "브랜드 킷은 이름으로 맞춥니다 — 같은 이름의 킷은 내용을 바꾸고, 없는 킷은 새로 만듭니다. 이 PC에만 있는 "
                 "킷은 그대로 둡니다. 가져오기 직전의 DB는 데이터 폴더의 backups에 복사해 둡니다(최근 5개).",
                 size=fs(11, scale), color=BRAND_COLORS["text_muted"],
             ),
-            ft.OutlinedButton("📂 .osmu 파일 열기", on_click=on_pick),
+            ft.OutlinedButton(".osmu 파일 열기", icon=ft.Icons.FOLDER_OPEN, on_click=on_pick),
             import_info,
             *import_checks.values(),
             import_pw,
@@ -2138,7 +2140,7 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
 
     return ft.Column(
         [
-            ft.Text("설정 · 토큰", size=fs(24, scale), weight=ft.FontWeight.BOLD),
+            page_header("설정 · 토큰", icon=ft.Icons.SETTINGS_OUTLINED, scale=scale),
             _build_font_scale_section(state, scale),
             ft.Tabs(
                 length=8,
@@ -2148,14 +2150,14 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
                     controls=[
                         ft.TabBar(
                             tabs=[
-                                ft.Tab(label="🤖 AI 연결·모델"),
-                                ft.Tab(label="🔑 API 키 (벤더별·고급)"),
-                                ft.Tab(label="🃏 카드 종류·디자인"),
-                                ft.Tab(label="📣 생성 채널"),
-                                ft.Tab(label="🔍 네이버 API"),
-                                ft.Tab(label="🖼️ 이미지 분석 (토큰)"),
-                                ft.Tab(label="📈 사용량"),
-                                ft.Tab(label="📦 데이터 옮기기"),
+                                ft.Tab(label="AI 연결·모델", icon=ft.Icons.SMART_TOY_OUTLINED),
+                                ft.Tab(label="API 키 (고급)", icon=ft.Icons.KEY_OUTLINED),
+                                ft.Tab(label="카드 종류·디자인", icon=ft.Icons.STYLE_OUTLINED),
+                                ft.Tab(label="생성 채널", icon=ft.Icons.CAMPAIGN_OUTLINED),
+                                ft.Tab(label="네이버 API", icon=ft.Icons.SEARCH),
+                                ft.Tab(label="이미지 분석", icon=ft.Icons.IMAGE_SEARCH_OUTLINED),
+                                ft.Tab(label="사용량", icon=ft.Icons.QUERY_STATS_OUTLINED),
+                                ft.Tab(label="데이터 옮기기", icon=ft.Icons.INVENTORY_2_OUTLINED),
                             ]
                         ),
                         ft.TabBarView(

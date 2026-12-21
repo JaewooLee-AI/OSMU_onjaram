@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import datetime as _dt
+import html
 import re
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional
@@ -29,12 +30,17 @@ _MONTHS = {m: i for i, m in enumerate(
     ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november",
      "december"], 1)}
 _DATE = r"([A-Z][a-z]+ \d{1,2}, \d{4})"
-_SECTION_RE = re.compile(r"^## (.+?)\s*\{% id=\"[^\"]*\" %\}\s*$", re.M)
+_SECTION_RE = re.compile(r"^## (.+?)\s*(?:\{% id=\"[^\"]*\" %\}|\{#[^}]+\})\s*$", re.M)
 _ID_RE = re.compile(r"\*\[`([a-z0-9][a-z0-9.\-]*)`\]")
 _PRICE_RE = re.compile(r"\$([0-9]+(?:\.[0-9]+)?)")
 _IMAGE_ANY_RE = re.compile(r"\$([0-9]+(?:\.[0-9]+)?) per image")
-_SHUTDOWN_RE = re.compile(r"deprecated\]?(?:\([^)]*\))?\s+and will be shut\s+down on " + r"([A-Z][a-z]+ \d{1,2}, \d{4})", re.S)
+_SHUTDOWN_RE = re.compile(
+    r"deprecated\]?(?:\([^)]*\))?(?:\s|>)+and(?:\s|>)+will(?:\s|>)+be(?:\s|>)+shut(?:\s|>)+down(?:\s|>)+on(?:\s|>)+" + _DATE,
+    re.S,
+)
 _IMAGE_1K_RE = re.compile(r"\$([0-9]+(?:\.[0-9]+)?) per (?:[0-9.]+K/)*1K(?:/[0-9.]+K)*(?: resolution)? image")
+# 설정에서 2K를 고르면 쓰는 단가("$0.101 per 2K image", "$0.134 per 1K/2K image"). 없으면 2K는 '단가 미등록'.
+_IMAGE_2K_RE = re.compile(r"\$([0-9]+(?:\.[0-9]+)?) per (?:[0-9.]+K/)*2K(?:/[0-9.]+K)*(?: resolution)? image")
 
 
 # --- 가격표 읽기 --------------------------------------------------------------
@@ -55,7 +61,17 @@ def _date(text: str) -> Optional[_dt.date]:
 
 
 def _rows(table: str) -> List[List[str]]:
-    """마크다운 표(`* 칸` 목록을 `---`로 나눈 형식)를 [기능, 무료, 유료] 줄 목록으로."""
+    """HTML <table> 또는 마크다운 Markdoc 표(`* 칸` / `---`)를 [기능, 무료, 유료] 줄 목록으로."""
+    if "<tr" in (table or "").lower():
+        rows = []
+        for tr in re.findall(r"<tr\b[^>]*>(.*?)</tr>", table, re.S | re.I):
+            cells = [
+                html.unescape(re.sub(r"<[^>]+>", "", c)).strip()
+                for c in re.findall(r"<t[hd]\b[^>]*>(.*?)</t[hd]>", tr, re.S | re.I)
+            ]
+            if cells:
+                rows.append(cells)
+        return rows
     rows = []
     for chunk in re.split(r"^\s*---\s*$", table, flags=re.M):
         cells: List[str] = []
@@ -109,6 +125,12 @@ def _standard_table(body: str) -> str:
     if m:
         return m.group(1)
     m = re.search(r"\{% table %\}(.*?)\{% /table %\}", body, re.S)
+    if m:
+        return m.group(1)
+    m = re.search(r"(?:^|\n)Standard\s*(<table\b.*?</table>)", body, re.S)
+    if m:
+        return m.group(1)
+    m = re.search(r"(<table\b.*?</table>)", body, re.S)
     return m.group(1) if m else ""
 
 
@@ -120,12 +142,12 @@ def parse_pricing(text: str, today: Optional[_dt.date] = None) -> Dict[str, Dict
     result: Dict[str, Dict[str, Any]] = {}
     for i, h in enumerate(heads):
         body = text[h.end(): heads[i + 1].start() if i + 1 < len(heads) else len(text)]
-        header = body.split("{% hr /%}", 1)[0]
+        header = re.split(r"\{% hr /%\}|<table\b", body, maxsplit=1)[0]
         ids = _ID_RE.findall(header)
         if not ids:
             continue
         name = re.sub(r"\s*🍌", "", h.group(1)).strip()
-        entry: Dict[str, Any] = {"name": name, "input": None, "output": None, "cache": None, "per_image": None,
+        entry: Dict[str, Any] = {"name": name, "input": None, "output": None, "cache": None, "per_image": None, "per_image_2k": None,
                                  "shutdown": None}
         shut = _SHUTDOWN_RE.search(re.sub(r"\s+", " ", body[:3000]))
         if shut and _date(shut.group(1)):
@@ -146,6 +168,9 @@ def parse_pricing(text: str, today: Optional[_dt.date] = None) -> Dict[str, Dict
                 changes.setdefault(d, {})[key] = v
             if key == "output":
                 img = _IMAGE_1K_RE.search(paid) or _IMAGE_ANY_RE.search(paid)
+                img2 = _IMAGE_2K_RE.search(paid)
+                if img2:
+                    entry["per_image_2k"] = float(img2.group(1))
                 if img:
                     entry["per_image"] = float(img.group(1))
                     # 이미지 모델: 출력 칸 첫 줄 "$3 (text and thinking)"이 글자·추론 출력 단가
@@ -178,47 +203,122 @@ def list_available(api_key: str) -> List[str]:
 # 블로그·사진 분석 슬롯은 비워 두면 기본 글쓰기 모델을 따르므로 추천하지 않습니다. 영상(Omni)은 아직 호출 코드가 없어 제외.
 RULES = {
     "text": [r"^gemini-[\d.]+-flash$", r"^gemini-[\d.]+-flash-lite$"],
-    "image": [r"^gemini-[\d.]+-flash-image$", r"^gemini-[\d.]+-pro-image$"],
+    "image": [
+        r"^gemini-nano-banana-[\d.]+$",
+        r"^gemini-[\d.]+-flash-image$",
+        r"^gemini-[\d.]+-flash-lite-image$",
+        r"^gemini-[\d.]+-pro-image$",
+    ],
     "tts": [r"^gemini-[\d.]+-flash-tts$", r"^gemini-[\d.]+-flash-lite-tts$"],
 }
 SLOT_NEEDS = {"text": "text", "image": "image", "tts": "tts"}
-_EXCLUDE = ("live", "transcribe", "translate", "embedding", "robotics", "native-audio", "omni", "lyria", "gemma")
+_EXCLUDE = (
+    "live", "transcribe", "translate", "embedding", "robotics",
+    "native-audio", "omni", "lyria", "gemma", "genie", "decision",
+)
+
+
+def _is_image_model(model_id: str) -> bool:
+    return "image" in model_id or "nano-banana" in model_id
 
 
 def _version(model_id: str) -> tuple:
-    m = re.match(r"gemini-([\d.]+)", model_id)
+    m = re.search(r"(?:gemini-nano-banana-|gemini-)([\d.]+)", model_id)
     return tuple(int(x) for x in m.group(1).split(".") if x.isdigit()) if m else ()
 
 
-def candidates(slot: str, priced: Dict[str, Dict[str, Any]], available: Optional[List[str]]) -> List[str]:
+def candidates(
+    slot: str,
+    priced: Dict[str, Dict[str, Any]],
+    available: Optional[List[str]],
+    *,
+    include_unpriced: bool = False,
+    prefer_latest_preview: bool = False,
+    prefer_pro: bool = False,
+) -> List[str]:
     """그 슬롯에 고를 수 있는 모델(가격표에 있고, 키로 쓸 수 있는 것). 추천 순서대로."""
     pool = [m for m in priced if not any(x in m for x in _EXCLUDE) and not priced[m].get("shutdown")]
     need = SLOT_NEEDS[slot]
     if need == "image":
-        pool = [m for m in pool if priced[m].get("per_image") is not None or "image" in m]
+        pool = [m for m in pool if priced[m].get("per_image") is not None or _is_image_model(m)]
+        if include_unpriced and available:
+            for m in available:
+                if _is_image_model(m) and not any(x in m for x in _EXCLUDE) and m not in priced and m not in pool:
+                    pool.append(m)
     elif need == "tts":
         pool = [m for m in pool if m.endswith("-tts")]
     else:
-        pool = [m for m in pool if "image" not in m and not m.endswith("-tts")]
+        pool = [m for m in pool if not _is_image_model(m) and not m.endswith("-tts")]
     if available is not None:
         # 키의 모델 목록(models.list)에 그 용도 모델이 하나도 안 나오는 경우가 있다(특히 음성 TTS 모델 — 목록에서 빠져도
         # 호출은 되는 계정이 있음). 그때는 슬롯을 조용히 비우지 않고 가격표의 후보를 그대로 보여 준다(화면에 '목록에 없음' 표시).
         avail = set(available)
         listed = [m for m in pool if m in avail]
         pool = listed or pool
+    rules = list(RULES[slot])
+    if prefer_pro and slot == "image":
+        rules = [
+            r"^gemini-nano-banana-[\d.]+$",
+            r"^gemini-[\d.]+-pro-image$",
+            r"^gemini-[\d.]+-flash-image$",
+            r"^gemini-[\d.]+-flash-lite-image$",
+        ]
     ranked: List[str] = []
-    for preview_ok in (False, True):
-        for rule in RULES[slot]:
-            hits = [m for m in pool if re.match(rule, m.replace("-preview", "")) and (preview_ok or "preview" not in m)]
-            for m in sorted(hits, key=_version, reverse=True):
+    if prefer_latest_preview:
+        for rule in rules:
+            hits = [m for m in pool if re.match(rule, m.replace("-preview", ""))]
+            for m in sorted(hits, key=lambda x: (_version(x), 0 if "preview" in x else 1), reverse=True):
                 if m not in ranked:
                     ranked.append(m)
+    else:
+        for preview_ok in (False, True):
+            for rule in rules:
+                hits = [m for m in pool if re.match(rule, m.replace("-preview", "")) and (preview_ok or "preview" not in m)]
+                for m in sorted(hits, key=_version, reverse=True):
+                    if m not in ranked:
+                        ranked.append(m)
     ranked += sorted([m for m in pool if m not in ranked], key=_version, reverse=True)
     return ranked
 
 
-def recommend(priced: Dict[str, Dict[str, Any]], available: Optional[List[str]]) -> Dict[str, Optional[str]]:
-    return {slot: (candidates(slot, priced, available) or [None])[0] for slot in RULES}
+def recommend(
+    priced: Dict[str, Dict[str, Any]],
+    available: Optional[List[str]],
+    *,
+    include_unpriced: bool = False,
+    prefer_latest_preview: bool = False,
+    prefer_pro: bool = False,
+) -> Dict[str, Optional[str]]:
+    return {
+        slot: (
+            candidates(
+                slot,
+                priced,
+                available,
+                include_unpriced=include_unpriced if slot == "image" else False,
+                prefer_latest_preview=prefer_latest_preview if slot == "image" else False,
+                prefer_pro=prefer_pro if slot == "image" else False,
+            )
+            or [None]
+        )[0]
+        for slot in RULES
+    }
+
+
+def image_model_badge(model_id: str, priced: Dict[str, Dict[str, Any]]) -> str:
+    """이미지 모델의 성향·상태 요약 배지 문구를 돌려줍니다."""
+    parts: List[str] = []
+    if "nano-banana" in model_id:
+        parts.append("나노바나나")
+    if "pro-image" in model_id:
+        parts.append("고화질 Pro")
+    elif "flash-image" in model_id:
+        parts.append("고속 Flash")
+    if "preview" in model_id:
+        parts.append("프리뷰")
+    if model_id not in priced:
+        parts.append("신규 감지 · 단가 미등록")
+    return " · ".join(parts)
 
 
 # --- 형식 점검 ----------------------------------------------------------------
@@ -257,6 +357,8 @@ def price_line(p: Optional[Dict[str, Any]]) -> str:
         parts.append(f"입력 ${p['input']:g}")
     if p.get("per_image") is not None:
         parts.append(f"이미지 1장(1K) ${p['per_image']:g}")
+        if p.get("per_image_2k") is not None and p["per_image_2k"] != p["per_image"]:
+            parts.append(f"2K ${p['per_image_2k']:g}")
     if p.get("output") is not None:
         parts.append(f"{'글자 출력' if p.get('per_image') is not None else '출력'} ${p['output']:g}")
     text = " · ".join(parts) + (" (100만 토큰당)" if p.get("input") is not None else "")
@@ -297,10 +399,16 @@ def apply(choices: Dict[str, Optional[str]], priced: Dict[str, Dict[str, Any]], 
         options = dict((existing or {}).get("options") or {})
         options["price_schedule"] = p.get("schedule") or []
         options["price_source"] = f"{PRICING_URL} ({today.isoformat()} 불러옴)"
+        _set_2k(options, p)
+        note = (
+            f"공식 가격표에서 자동으로 불러옴 ({today.isoformat()})"
+            if p
+            else f"API 키에서 감지된 신규 모델 ({today.isoformat()})"
+        )
         ref = repo.upsert_model("google", model_id, display_name=p.get("name") or model_id, capabilities=caps,
                                 enabled=True, per_image=p.get("per_image"),
                                 per_second=(existing or {}).get("per_second"),
-                                note=f"공식 가격표에서 자동으로 불러옴 ({today.isoformat()})", options=options,
+                                note=note, options=options,
                                 model_ref=(existing or {}).get("id"))
         if p:
             _save_price("google", model_id, p)
@@ -308,6 +416,14 @@ def apply(choices: Dict[str, Optional[str]], priced: Dict[str, Dict[str, Any]], 
         done.append(f"{repo.MODEL_SLOTS[slot][0]}: {p.get('name') or model_id}")
     repo.set_app_state(STATE_KEY, {"fetched": today.isoformat()})
     return done
+
+
+def _set_2k(options: Dict[str, Any], p: Dict[str, Any]) -> None:
+    """2K 이미지 단가를 모델 옵션에 둔다. 가격표에서 못 읽었으면 예전 값을 지워 1K 단가로 잘못 셈하지 않게 한다."""
+    if p.get("per_image_2k") is not None:
+        options["per_image_2k"] = p["per_image_2k"]
+    else:
+        options.pop("per_image_2k", None)
 
 
 def refresh_registered(priced: Dict[str, Dict[str, Any]], today: Optional[_dt.date] = None) -> int:
@@ -323,6 +439,7 @@ def refresh_registered(priced: Dict[str, Dict[str, Any]], today: Optional[_dt.da
         options = dict(m.get("options") or {})
         options["price_schedule"] = p.get("schedule") or []
         options["price_source"] = f"{PRICING_URL} ({today.isoformat()} 불러옴)"
+        _set_2k(options, p)
         repo.upsert_model("google", m["model_id"], display_name=m["display_name"], capabilities=m["capabilities"],
                           enabled=m["enabled"], per_image=p.get("per_image") if p.get("per_image") is not None else m.get("per_image"),
                           per_second=m.get("per_second"), note=m.get("note") or "", options=options, model_ref=m["id"])

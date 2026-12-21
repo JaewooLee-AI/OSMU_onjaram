@@ -1,10 +1,12 @@
 """카드 이미지: 내 사진 우선·AI 보충·예상 비용 (실제 이미지 모델은 부르지 않음)."""
+import os
+
 import pytest
 
 from cards import images
 from cards.director import plan_cards
 from cards.schema import MediaAsset
-from core import repo
+from core import repo, storage
 from core.brand_seed import seed_if_empty
 
 TEXT = "마음이 지칠 땐 쉬어가도 괜찮아요.\n왜 그럴까요? 몸이 보내는 신호예요.\n1. 눕기\n2. 쉬기\n3. 차 마시기\n혼자 어렵다면 상담이 있어요."
@@ -123,7 +125,11 @@ def test_generate_missing_assigns_logs_cost_and_survives_one_failure(tmp_path):
     assert out["made"] == len(targets) - 1 and len(out["failed"]) == 1
     assert all(c[0] == "img-model" for c in calls)                  # 슬롯에 지정한 모델 이름만 쓴다
     made = [s for s in sb.card_slides if s.asset_id and s.asset_id.startswith("G")]
-    assert len(made) == out["made"] and all((tmp_path / "ai" / f"{s.asset_id}.png").exists() for s in made)
+    assert len(made) == out["made"] and all(os.path.exists(sb.asset(s.asset_id).path) for s in made)
+    # 만든 그림은 이미지 보관함에 한 벌만 둔다(카드 폴더에 같은 그림을 또 쓰지 않음)
+    assert not (tmp_path / "ai").exists() or not any((tmp_path / "ai").iterdir())
+    assert all(repo.find_asset_by_rel_path(os.path.relpath(sb.asset(s.asset_id).path, storage.ASSETS_DIR).replace(os.sep, "/"))["source"] == "ai"
+               for s in made)
     usage = [u for u in repo.recent_usage(10) if u["kind"] == "image"]
     assert len(usage) == out["made"] and all(u["cost_usd"] == pytest.approx(0.04) for u in usage)
     assert all(a.source == "ai" for a in sb.assets)

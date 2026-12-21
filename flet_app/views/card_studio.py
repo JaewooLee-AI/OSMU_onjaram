@@ -103,7 +103,12 @@ def sync_assets(sb: EditableStoryboard, campaign: dict) -> None:
     current = {a.path: a for a in _assets_of(campaign)}
     known = {a.path: a for a in sb.assets if a.source == "user"}
     used = {int(a.id[1:]) for a in sb.assets if a.id.startswith("A") and a.id[1:].isdigit()}
-    keep = [a for a in sb.assets if a.source != "user" or a.path in current]
+    keep = [
+        a for a in sb.assets
+        if (a.source == "user" and a.path in current)
+        or (a.source == "vault" and os.path.exists(a.path))
+        or a.source not in ("user", "vault")
+    ]
     for path, asset in current.items():
         if path in known:
             continue
@@ -121,7 +126,12 @@ def sync_assets(sb: EditableStoryboard, campaign: dict) -> None:
 
 
 def _asset_label(asset: MediaAsset) -> str:
-    kind = ("내 동영상" if asset.kind == "video" else "내 사진") if asset.source == "user" else "AI 이미지"
+    if asset.source == "vault":
+        kind = "보관함"
+    elif asset.source == "user":
+        kind = "내 동영상" if asset.kind == "video" else "내 사진"
+    else:
+        kind = "AI 이미지"
     dur = f" ({asset.duration:.0f}초)" if asset.kind == "video" and asset.duration > 0 else ""
     return f"{kind} {asset.id}{dur}" + (f" · {asset.original_name}" if asset.original_name else "")
 

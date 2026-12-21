@@ -33,7 +33,7 @@ from flet_app.components.collapsible import collapsible
 from flet_app.kit_picker import kit_label
 from flet_app.dialogs import confirm_delete_campaign
 from flet_app.state import AppState
-from flet_app.theme import BRAND_COLORS, display_title, fs
+from flet_app.theme import BRAND_COLORS, FONT_SEMIBOLD, SURFACE, display_title, fs, page_header
 from flet_app.views.workbench_view import _copy_field
 
 
@@ -249,7 +249,9 @@ def _build_card(
             publish_status.value = "⏳ 이 글의 게시 창이 열려 있습니다. Chrome 창에서 확인 후 [발행]을 눌러주세요."
             publish_status.color = "#1B6E3C"
         publish_button = ft.FilledButton(
-            publish_label, on_click=on_publish, expand=True,
+            publish_label,
+            icon=ft.Icons.SEND_ROUNDED,
+            on_click=on_publish,
             disabled=running or not naver_session_exists() or bool(consent.missing(campaign)),
             tooltip=None if naver_session_exists() else "먼저 네이버에 로그인해주세요.",
         )
@@ -270,21 +272,53 @@ def _build_card(
                 repo.mark_published(campaign_id, url_field.value)
                 refresh_all()
 
-            buttons.append(ft.OutlinedButton("✅ 수동으로 완료", on_click=on_manual, expand=True))
+            buttons.append(ft.OutlinedButton("수동으로 완료", icon=ft.Icons.CHECK_CIRCLE_OUTLINE, on_click=on_manual))
             extra.append(url_field)
 
         def on_ask_delete(e: ft.Event) -> None:
             confirm_delete_campaign(page, repo.get_campaign(campaign_id) or campaign, refresh_all)
 
-        buttons.append(ft.OutlinedButton("🗑️ 삭제", on_click=on_ask_delete, expand=True))
+        buttons.append(
+            ft.TextButton(
+                "삭제",
+                icon=ft.Icons.DELETE_OUTLINE,
+                style=ft.ButtonStyle(color="#B3261E"),
+                on_click=on_ask_delete,
+            )
+        )
 
-        return ft.Column([*consent_boxes, ft.Row(buttons, spacing=8), *extra, publish_status], spacing=6)
+        return ft.Column(
+            [
+                *consent_boxes,
+                *extra,
+                ft.Row(buttons, spacing=8, alignment=ft.MainAxisAlignment.END, wrap=True),
+                publish_status,
+            ],
+            spacing=8,
+        )
 
     action_box.content = build_actions()
 
-    icon = "📰" if campaign["source_type"] == "news" else "✍️"
+    is_news = campaign["source_type"] == "news"
     card_children: list[ft.Control] = [
-        ft.Text(f"{icon} {display_title(campaign, 80)}", size=fs(15, scale), weight=ft.FontWeight.BOLD),
+        ft.Row(
+            [
+                ft.Icon(
+                    ft.Icons.NEWSPAPER_OUTLINED if is_news else ft.Icons.EDIT_NOTE_OUTLINED,
+                    size=18,
+                    color=BRAND_COLORS["primary"],
+                ),
+                ft.Text(
+                    display_title(campaign, 80),
+                    size=fs(15, scale),
+                    font_family=FONT_SEMIBOLD,
+                    weight=ft.FontWeight.BOLD,
+                    expand=True,
+                ),
+            ],
+            spacing=6,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        ),
     ]
     if key_prefix == "pending":
         photo_count = len(campaign.get("storage_file_paths") or [])
@@ -299,12 +333,12 @@ def _build_card(
         ))
         card_children.append(_published_url_row(scale, campaign))
     card_children.append(ft.Text(
-        f"🧵 브랜드 킷: {kit_label(campaign.get('brand_kit_id'), campaign.get('brand_kit_name'))}",
+        f"브랜드 킷: {kit_label(campaign.get('brand_kit_id'), campaign.get('brand_kit_name'))}",
         size=fs(11, scale), color=BRAND_COLORS["text_muted"],
     ))
     if campaign.get("source_url"):
         card_children.append(ft.Text(
-            f"📰 원문: {campaign['source_url']}", size=fs(11, scale), color=BRAND_COLORS["text_muted"],
+            f"원문: {campaign['source_url']}", size=fs(11, scale), color=BRAND_COLORS["text_muted"],
         ))
 
     card_children += _publish_error_box(campaign, scale)
@@ -313,21 +347,22 @@ def _build_card(
     hashtags = campaign.get("naver_hashtags") or []
     if hashtags:
         hint = (
-            "🏷️ 태그는 자동으로 입력되지 않습니다. 아래를 복사해 [발행] 창의 태그 칸에 붙여넣어 주세요."
-            if key_prefix == "pending" else "🏷️ [발행] 창 태그 칸에 붙여넣을 해시태그"
+            "태그는 자동으로 입력되지 않습니다. 아래를 복사해 [발행] 창의 태그 칸에 붙여넣어 주세요."
+            if key_prefix == "pending" else "[발행] 창 태그 칸에 붙여넣을 해시태그"
         )
         card_children += [
             ft.Text(hint, size=fs(11, scale), color=BRAND_COLORS["text_muted"]),
             ft.Container(
                 content=ft.Text(" ".join(hashtags), size=fs(12, scale), selectable=True),
-                bgcolor="#F3F1EC", padding=8, border_radius=6,
+                bgcolor=SURFACE["subtle"], padding=10, border_radius=8,
+                border=ft.Border.all(1, SURFACE["border"]),
             ),
         ]
 
     if key_prefix == "pending":
         card_children.append(ft.Text(
-            "직접 로그인 없이 [📄 콘텐츠 보기]에서 복사해 네이버에 손으로 붙여넣었다면, "
-            "아래 [✅ 수동으로 완료]를 눌러 이 목록에서 정리하세요.",
+            "직접 로그인 없이 [콘텐츠 보기]에서 복사해 네이버에 손으로 붙여넣었다면, "
+            "아래 [수동으로 완료]를 눌러 이 목록에서 정리하세요.",
             size=fs(11, scale), color=BRAND_COLORS["text_muted"],
         ))
 
@@ -335,7 +370,10 @@ def _build_card(
 
     return ft.Container(
         content=ft.Column(card_children, spacing=8),
-        border=ft.Border.all(1, "#E4DCC8"), border_radius=10, padding=14,
+        bgcolor=SURFACE["card"],
+        border=ft.Border.all(1, SURFACE["border"]),
+        border_radius=12,
+        padding=16,
     )
 
 
@@ -382,19 +420,20 @@ def _build_login_section(page: ft.Page, scale: float, naver_blog_id: str, refres
             clear_naver_session()
             refresh_all()
 
-        return ft.Row([
-            ft.Container(
-                content=ft.Text(
-                    f"🔑 네이버 로그인됨 (blog.naver.com/{naver_blog_id})",
-                    size=fs(12, scale), color="#1B6E3C",
+        return ft.Container(
+            content=ft.Row([
+                ft.Icon(ft.Icons.VERIFIED_USER_OUTLINED, size=18, color="#1B6E3C"),
+                ft.Text(
+                    f"네이버 로그인됨 (blog.naver.com/{naver_blog_id})",
+                    size=fs(12, scale), font_family=FONT_SEMIBOLD, color="#1B6E3C", expand=True,
                 ),
-                bgcolor="#E8F5E9", padding=10, border_radius=8, expand=True,
-            ),
-            ft.OutlinedButton("🧹 로그아웃", on_click=on_logout),
-        ])
+                ft.OutlinedButton("로그아웃", icon=ft.Icons.LOGOUT, on_click=on_logout),
+            ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            bgcolor="#E6F4EA", border=ft.Border.all(1, "#B8DEC3"), padding=12, border_radius=12,
+        )
 
     login_status = ft.Text("", size=fs(12, scale))
-    login_button = ft.FilledButton("🔓 네이버 로그인", disabled=not naver_blog_id)
+    login_button = ft.FilledButton("네이버 로그인", icon=ft.Icons.LOGIN, disabled=not naver_blog_id)
 
     def on_login(e: ft.Event) -> None:
         # 최대 2분 블로킹되는 호출이라 별도 스레드로 — 그러지 않으면 로그인 창이
@@ -441,19 +480,23 @@ def _build_login_section(page: ft.Page, scale: float, naver_blog_id: str, refres
         size=fs(10, scale), color=BRAND_COLORS["text_muted"],
     ))
 
-    return ft.Column([
-        ft.Text("🔑 네이버 로그인", weight=ft.FontWeight.BOLD, size=fs(14, scale)),
-        ft.Row([
-            ft.Container(content=ft.Column(info_children, spacing=4), expand=3),
-            ft.Column([login_button, login_status], expand=1),
-        ]),
-    ], spacing=8)
+    return ft.Container(
+        content=ft.Column([
+            ft.Row([ft.Icon(ft.Icons.KEY_OUTLINED, size=18, color=BRAND_COLORS["primary"]),
+                    ft.Text("네이버 로그인", font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD, size=fs(14, scale))], spacing=6),
+            ft.Row([
+                ft.Container(content=ft.Column(info_children, spacing=4), expand=3),
+                ft.Column([login_button, login_status], expand=1, horizontal_alignment=ft.CrossAxisAlignment.END),
+            ], vertical_alignment=ft.CrossAxisAlignment.CENTER),
+        ], spacing=8),
+        bgcolor=SURFACE["card"], border=ft.Border.all(1, SURFACE["border"]), border_radius=12, padding=14,
+    )
 
 
 def _build_tabs(page: ft.Page, scale: float, brand_kit: dict, pending: list, published: list, refresh_all) -> ft.Control:
     if pending:
         pending_controls: list[ft.Control] = [
-            _build_card(page, scale, brand_kit, c, "pending", "🚀 지금 게시", True, refresh_all) for c in pending
+            _build_card(page, scale, brand_kit, c, "pending", "지금 게시", True, refresh_all) for c in pending
         ]
     else:
         pending_controls = [ft.Text(
@@ -469,7 +512,7 @@ def _build_tabs(page: ft.Page, scale: float, brand_kit: dict, pending: list, pub
             size=fs(11, scale), color=BRAND_COLORS["text_muted"],
         ))
         published_controls += [
-            _build_card(page, scale, brand_kit, c, "published", "🔁 다시 게시", False, refresh_all) for c in published
+            _build_card(page, scale, brand_kit, c, "published", "다시 게시", False, refresh_all) for c in published
         ]
     else:
         published_controls = [ft.Text(
@@ -570,14 +613,15 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
 
     return ft.Column(
         [
-            ft.Text("네이버 블로그 반자동 게시", size=fs(24, scale), weight=ft.FontWeight.BOLD),
-            ft.Text(
+            page_header(
+                "네이버 블로그 반자동 게시",
                 "[지금 게시]를 누르면 Chrome 창이 열리고 제목·본문·사진이 자동으로 입력됩니다. "
                 "내용을 확인한 뒤 마지막 [발행] 버튼만 그 창에서 직접 눌러주세요.",
-                size=fs(12, scale), color=BRAND_COLORS["text_muted"],
+                icon=ft.Icons.SEND_OUTLINED,
+                scale=scale,
             ),
             login_box,
-            ft.Divider(),
+            ft.Divider(color=SURFACE["border"]),
             lists_box,
         ],
         spacing=10, scroll=ft.ScrollMode.AUTO, expand=True,

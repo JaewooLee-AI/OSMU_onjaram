@@ -17,10 +17,20 @@ from core import library, repo
 from flet_app.image_src import b64_src
 from flet_app.dialogs import confirm_delete_campaign
 from flet_app.state import AppState
-from flet_app.theme import BRAND_COLORS, display_title, fs, status_chip
+from flet_app.theme import (
+    BRAND_COLORS,
+    FONT_MEDIUM,
+    FONT_SEMIBOLD,
+    SURFACE,
+    display_title,
+    fs,
+    page_header,
+    soft_badge,
+    status_chip,
+)
 
 PAGE_SIZE = 20
-_STATUS_OPTIONS = {"": "상태 전체", "active": "작업 중", "draft": "초안 완료", "published": "게시 완료", "failed": "실패"}
+_STATUS_OPTIONS = {"": "전체", "active": "작업 중", "draft": "초안 완료", "published": "게시 완료", "failed": "실패"}
 _ARCHIVE_OPTIONS = {"no": "보관 안 한 글", "yes": "보관한 글", "all": "전체"}
 _HAS_OPTIONS = {"": "내용 전체", "blog": "블로그 있음", "cards": "카드 있음", "shorts": "쇼츠 영상 있음"}
 _SORT_OPTIONS = {"new": "최근 만든 순", "old": "오래된 순", "published": "게시한 순", "title": "제목 순"}
@@ -128,39 +138,53 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
         path = os.path.join(folder, "slide_01.png") if folder else ""
         src = b64_src(path, 140) if path and os.path.exists(path) else None
         if src:
-            return ft.Image(src=src, width=56, height=70, fit=ft.BoxFit.COVER, border_radius=6)
-        return ft.Container(width=56, height=70, bgcolor="#F3F1EC", border_radius=6, alignment=ft.Alignment.CENTER,
-                            content=ft.Text("✍️", size=20))
+            return ft.Image(src=src, width=56, height=70, fit=ft.BoxFit.COVER, border_radius=8)
+        return ft.Container(
+            width=56,
+            height=70,
+            bgcolor=SURFACE["rail"],
+            border=ft.Border.all(1, SURFACE["border"]),
+            border_radius=8,
+            alignment=ft.Alignment.CENTER,
+            content=ft.Icon(ft.Icons.ARTICLE_OUTLINED, size=22, color=BRAND_COLORS["primary"]),
+        )
 
     def badge(text: str, on: bool = True) -> ft.Control:
-        return ft.Container(content=ft.Text(text, size=fs(10, scale), color="#35593F" if on else "#9AA0A6"),
-                            bgcolor="#E8F1EA" if on else "#F1F3F4", padding=ft.Padding.symmetric(horizontal=8, vertical=2), border_radius=10)
+        return soft_badge(text, on=on, scale=scale)
 
     def row(c: dict) -> ft.Control:
         sb = c.get("card_storyboard") or {}
         n_cards = len(sb.get("card_slides") or [])
         has_video = bool(c.get("shorts_video_path")) and os.path.exists(c["shorts_video_path"])
         title = display_title(c, 60)
-        meta = f"{(c.get('created_at') or '')[:16]}" + (f" · 🧵 {c['brand_kit_name']}" if c.get("brand_kit_name") else "")
+        meta = f"{(c.get('created_at') or '')[:16]}" + (f" · {c['brand_kit_name']}" if c.get("brand_kit_name") else "")
         if c.get("published_at"):
             meta += f" · 게시 {c['published_at'][:10]}"
-        chips = [status_chip(c["status"], scale),
-                 badge("블로그 ✅" if (c.get("content") or "").strip() else "블로그 —", bool((c.get("content") or "").strip())),
-                 badge(f"카드 {n_cards}장" if n_cards else "카드 —", bool(n_cards)),
-                 badge("쇼츠 ✅" if has_video else ("쇼츠 대본" if sb.get("shorts_scenes") else "쇼츠 —"), bool(has_video or sb.get("shorts_scenes"))),
-                 *([badge("📦 보관됨")] if c.get("archived") else []),
-                 *[badge(f"#{l}") for l in (c.get("labels") or [])]]
+        has_blog = bool((c.get("content") or "").strip())
+        chips = [
+            status_chip(c["status"], scale),
+            badge("블로그" if has_blog else "블로그 —", has_blog),
+            badge(f"카드 {n_cards}장" if n_cards else "카드 —", bool(n_cards)),
+            badge("쇼츠 영상" if has_video else ("쇼츠 대본" if sb.get("shorts_scenes") else "쇼츠 —"),
+                  bool(has_video or sb.get("shorts_scenes"))),
+            *([badge("보관됨", on=False)] if c.get("archived") else []),
+            *[badge(f"#{l}") for l in (c.get("labels") or [])],
+        ]
         menu = ft.PopupMenuButton(icon=ft.Icons.MORE_VERT, items=[
-            ft.PopupMenuItem(content="📦 보관" if not c.get("archived") else "↩️ 되살리기", on_click=lambda e, c=c: archive(c, not c.get("archived"))),
-            ft.PopupMenuItem(content="🏷️ 라벨 편집", on_click=lambda e, c=c: edit_labels(c)),
-            ft.PopupMenuItem(content="🧹 용량 정리", on_click=lambda e, c=c: purge_dialog(c)),
-            ft.PopupMenuItem(content="🗑️ 삭제", on_click=lambda e, c=c: delete_dialog(c)),
+            ft.PopupMenuItem(content="보관" if not c.get("archived") else "되살리기",
+                             icon=ft.Icons.ARCHIVE_OUTLINED if not c.get("archived") else ft.Icons.UNARCHIVE_OUTLINED,
+                             on_click=lambda e, c=c: archive(c, not c.get("archived"))),
+            ft.PopupMenuItem(content="라벨 편집", icon=ft.Icons.LABEL_OUTLINE, on_click=lambda e, c=c: edit_labels(c)),
+            ft.PopupMenuItem(content="용량 정리", icon=ft.Icons.CLEANING_SERVICES_OUTLINED, on_click=lambda e, c=c: purge_dialog(c)),
+            ft.PopupMenuItem(content="삭제", icon=ft.Icons.DELETE_OUTLINE, on_click=lambda e, c=c: delete_dialog(c)),
         ])
-        actions = [ft.TextButton("✍️ 워크벤치", on_click=lambda e, c=c: open_work(c)),
-                   ft.TextButton("🃏 카드·쇼츠", on_click=lambda e, c=c: open_studio(c))]
+        actions = [
+            ft.TextButton("워크벤치", icon=ft.Icons.EDIT_OUTLINED, on_click=lambda e, c=c: open_work(c)),
+            ft.TextButton("카드·쇼츠", icon=ft.Icons.COLLECTIONS_OUTLINED, on_click=lambda e, c=c: open_studio(c)),
+        ]
         if c.get("published_url"):
             # url=은 브라우저가 클릭 자체로 새 탭을 열어 팝업 차단에 걸리지 않는다(핸들러에서 launch_url을 부르면 막힐 수 있음).
-            actions.append(ft.TextButton("🔗 네이버 글", url=c["published_url"]))
+            actions.append(ft.TextButton("네이버 글", icon=ft.Icons.OPEN_IN_NEW, url=c["published_url"]))
             # 브라우저가 새 탭을 막는 경우를 위해 주소 복사도 둔다(클릭 제스처 안에서 클라이언트가 직접 복사).
             try:
                 actions.append(ft.IconButton(ft.Icons.COPY, icon_size=16, tooltip="네이버 글 주소 복사",
@@ -170,12 +194,19 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
         return ft.Container(
             content=ft.Row([
                 thumb(c),
-                ft.Column([ft.Text(title, weight=ft.FontWeight.BOLD, size=fs(13, scale), max_lines=2, overflow=ft.TextOverflow.ELLIPSIS),
-                           ft.Text(meta, size=fs(10, scale), color=BRAND_COLORS["text_muted"]),
-                           ft.Row(chips, spacing=6, wrap=True)], spacing=3, expand=True),
-                ft.Row([*actions, menu], spacing=0, wrap=True),
+                ft.Column([
+                    ft.Text(title, font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD, size=fs(13, scale),
+                            max_lines=2, overflow=ft.TextOverflow.ELLIPSIS),
+                    ft.Text(meta, size=fs(10, scale), color=BRAND_COLORS["text_muted"]),
+                    ft.Row(chips, spacing=6, wrap=True),
+                ], spacing=4, expand=True),
+                ft.Row([*actions, menu], spacing=2, wrap=True),
             ], vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=12),
-            border=ft.Border.all(1, "#14000000"), border_radius=10, padding=10, bgcolor="#FFFFFF" if not c.get("archived") else "#F7F7F7")
+            border=ft.Border.all(1, SURFACE["border"]),
+            border_radius=12,
+            padding=12,
+            bgcolor=SURFACE["card"] if not c.get("archived") else SURFACE["subtle"],
+        )
 
     def reload(message: str | None = None, ok: bool = True) -> None:
         rows, total = repo.search_campaigns(f["query"], f["status"], f["archived"], f["kit"], f["label"], f["has"], f["sort"],
@@ -210,8 +241,14 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
             reload()
         return handler
 
-    search = ft.TextField(label="검색 (제목·메모·본문)", width=280, dense=True, prefix_icon=ft.Icons.SEARCH, on_submit=changed("query"),
-                          on_blur=changed("query"))
+    search = ft.TextField(
+        label="검색 (제목·메모·본문)",
+        expand=True,
+        dense=True,
+        prefix_icon=ft.Icons.SEARCH,
+        on_submit=changed("query"),
+        on_blur=changed("query"),
+    )
 
     def dd(key: str, label: str, options: dict, width: int = 150, value: str | None = None) -> ft.Dropdown:
         d = ft.Dropdown(label=label, width=width, dense=True, value=f[key] if value is None else value,
@@ -219,21 +256,140 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
         d.on_select = changed(key)
         return d
 
+    status_chip_row = ft.Row(spacing=6, wrap=True)
+
+    def render_status_chips() -> None:
+        controls = []
+        for k, label in _STATUS_OPTIONS.items():
+            active = f["status"] == k
+            controls.append(
+                ft.Container(
+                    content=ft.Text(
+                        label,
+                        size=fs(11, scale),
+                        font_family=FONT_SEMIBOLD if active else FONT_MEDIUM,
+                        color=ft.Colors.WHITE if active else BRAND_COLORS["text"],
+                    ),
+                    bgcolor=BRAND_COLORS["primary"] if active else SURFACE["card"],
+                    border=ft.Border.all(1, BRAND_COLORS["primary"] if active else SURFACE["border"]),
+                    border_radius=18,
+                    padding=ft.Padding.symmetric(horizontal=12, vertical=5),
+                    ink=True,
+                    on_click=lambda e, key=k: (f.update({"status": key, "page": 0}), render_status_chips(), _u(status_chip_row), reload()),
+                )
+            )
+        status_chip_row.controls = controls
+
+    render_status_chips()
+
     kit_options = {"": "킷 전체", **{n: n for n in repo.campaign_brand_kit_names()}}
     label_options = {"": "라벨 전체", **{n: f"#{n}" for n in repo.all_labels()}}
-    filters = ft.Row([
-        search, dd("status", "상태", _STATUS_OPTIONS), dd("archived", "보관", _ARCHIVE_OPTIONS, 160),
-        dd("kit", "브랜드 킷", kit_options, 200), dd("label", "라벨", label_options, 150), dd("has", "내용", _HAS_OPTIONS),
-        dd("sort", "정렬", _SORT_OPTIONS),
-    ], spacing=8, wrap=True)
+    detail_filters = ft.Container(
+        content=ft.Row(
+            [
+                dd("archived", "보관", _ARCHIVE_OPTIONS, 155),
+                dd("kit", "브랜드 킷", kit_options, 195),
+                dd("label", "라벨", label_options, 150),
+                dd("has", "내용", _HAS_OPTIONS, 150),
+            ],
+            spacing=8,
+            wrap=True,
+        ),
+        visible=False,
+        padding=ft.Padding.only(top=4),
+    )
+
+    def toggle_detail(e: ft.Event) -> None:
+        detail_filters.visible = not detail_filters.visible
+        _u(detail_filters)
+
+    primary_filter_row = ft.Row(
+        [
+            search,
+            dd("sort", "정렬", _SORT_OPTIONS, 150),
+            ft.OutlinedButton("상세 필터", icon=ft.Icons.TUNE, on_click=toggle_detail),
+        ],
+        spacing=8,
+        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+    )
 
     reload()
+    active_tab = {"k": "content"}
+    bulk_btn = ft.OutlinedButton("30일 지난 글 보관", icon=ft.Icons.ARCHIVE_OUTLINED, on_click=bulk_archive)
+    content_panel = ft.Column(
+        [
+            ft.Container(
+                content=ft.Column([primary_filter_row, status_chip_row, detail_filters], spacing=8),
+                bgcolor=SURFACE["subtle"],
+                border=ft.Border.all(1, SURFACE["border"]),
+                border_radius=12,
+                padding=12,
+            ),
+            ft.Row([summary, status_line], spacing=12, wrap=True),
+            ft.Container(content=ft.Column([list_box, pager], spacing=10, scroll=ft.ScrollMode.AUTO), expand=True),
+        ],
+        expand=True,
+        spacing=10,
+    )
+    vault_holder = ft.Container(visible=False, expand=True)
+    tab_row = ft.Row(spacing=6)
+
+    def render_tabs() -> None:
+        tabs = [("content", "콘텐츠 보관함", ft.Icons.ARTICLE_OUTLINED), ("vault", "이미지 보관함", ft.Icons.PHOTO_LIBRARY_OUTLINED)]
+        ctrls = []
+        for k, label, ic in tabs:
+            on = active_tab["k"] == k
+            ctrls.append(
+                ft.Container(
+                    content=ft.Row(
+                        [
+                            ft.Icon(ic, size=15, color=ft.Colors.WHITE if on else BRAND_COLORS["text_muted"]),
+                            ft.Text(
+                                label,
+                                size=fs(12, scale),
+                                font_family=FONT_SEMIBOLD if on else FONT_MEDIUM,
+                                color=ft.Colors.WHITE if on else BRAND_COLORS["text"],
+                            ),
+                        ],
+                        spacing=6,
+                        tight=True,
+                    ),
+                    bgcolor=BRAND_COLORS["primary"] if on else SURFACE["card"],
+                    border=ft.Border.all(1, BRAND_COLORS["primary"] if on else SURFACE["border"]),
+                    border_radius=20,
+                    padding=ft.Padding.symmetric(horizontal=14, vertical=7),
+                    ink=True,
+                    on_click=lambda e, key=k: switch_tab(key),
+                )
+            )
+        tab_row.controls = ctrls
+
+    def switch_tab(key: str) -> None:
+        active_tab["k"] = key
+        is_vault = key == "vault"
+        if is_vault and vault_holder.content is None:
+            from flet_app.views.asset_vault_view import build_vault_panel
+
+            vault_holder.content = build_vault_panel(page, state)
+        content_panel.visible = not is_vault
+        vault_holder.visible = is_vault
+        bulk_btn.visible = not is_vault
+        render_tabs()
+        _u(tab_row)
+        _u(bulk_btn)
+        _u(content_panel)
+        _u(vault_holder)
+
+    render_tabs()
     return ft.Column([
-        ft.Text("📚 보관함", size=fs(24, scale), weight=ft.FontWeight.BOLD),
-        ft.Text("만든 글을 검색하고 정리합니다. 끝난 글은 삭제하지 말고 보관하세요 — 목록에서만 빠지고 언제든 되살릴 수 있습니다.",
-                size=fs(12, scale), color=BRAND_COLORS["text_muted"]),
-        filters,
-        ft.Row([ft.OutlinedButton("📦 게시 후 30일 지난 글 일괄 보관", on_click=bulk_archive), status_line], spacing=12, wrap=True),
-        summary,
-        ft.Container(content=ft.Column([list_box, pager], spacing=10, scroll=ft.ScrollMode.AUTO), expand=True),
-    ], expand=True, spacing=8)
+        page_header(
+            "보관함",
+            "만든 글과 이미지 자산(내 사진 · AI 생성)을 한곳에서 검색하고 재사용합니다.",
+            icon=ft.Icons.FOLDER_OUTLINED,
+            actions=[bulk_btn],
+            scale=scale,
+        ),
+        tab_row,
+        content_panel,
+        vault_holder,
+    ], expand=True, spacing=10)

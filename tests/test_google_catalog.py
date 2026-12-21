@@ -244,3 +244,115 @@ def test_tts_still_recommended_when_key_list_omits_tts_models():
     rec = g.recommend(p, ["gemini-9.1-flash", "gemini-9.1-flash-image"])
     assert rec["tts"] == "gemini-9.1-flash-tts"
     assert rec["text"] == "gemini-9.1-flash"
+
+
+def test_latest_preview_pro_and_unpriced_image_models():
+    p = g.parse_pricing(SAMPLE, TODAY)
+    avail = ["gemini-9.1-flash", "gemini-9.1-flash-image", "gemini-10.0-flash-image-preview", "gemini-9.0-pro-image"]
+    # 기본(안정 우선)은 가격표의 정식 Flash가 우선
+    assert g.recommend(p, avail)["image"] == "gemini-9.1-flash-image"
+    # include_unpriced + prefer_latest_preview면 API 키의 신규 프리뷰(10.0-flash-image-preview)가 1순위
+    rec_new = g.recommend(p, avail, include_unpriced=True, prefer_latest_preview=True)
+    assert rec_new["image"] == "gemini-10.0-flash-image-preview"
+    # prefer_pro면 priced에 있는 pro-image 추가 시 pro가 우선
+    p_with_pro = dict(p)
+    p_with_pro["gemini-9.0-pro-image"] = {"name": "Gemini 9 Pro Image", "input": 1.0, "output": 5.0, "per_image": 0.134, "schedule": []}
+    rec_pro = g.recommend(p_with_pro, avail, include_unpriced=True, prefer_latest_preview=True, prefer_pro=True)
+    assert rec_pro["image"] == "gemini-9.0-pro-image"
+    assert "고화질 Pro" in g.image_model_badge("gemini-9.0-pro-image", p_with_pro)
+    assert "프리뷰" in g.image_model_badge("gemini-10.0-flash-image-preview", p)
+    assert "단가 미등록" in g.image_model_badge("gemini-10.0-flash-image-preview", p)
+    # 가격표에 없는 신규 모델도 apply()로 등록·슬롯 저장 가능
+    done = g.apply({"text": "gemini-9.1-flash", "image": "gemini-10.0-flash-image-preview"}, p, TODAY)
+    assert any("gemini-10.0-flash-image-preview" in d for d in done)
+    saved = repo.resolve_slot_model("image")
+    assert saved and saved["model_id"] == "gemini-10.0-flash-image-preview" and saved["per_image"] is None
+
+
+HTML_SAMPLE = """
+# Gemini Developer API pricing
+
+## Gemini 3.8 Flash {#gemini-3.8-flash}
+
+*[`gemini-3.8-flash`](/docs/models/gemini-3.8-flash)*
+
+Standard
+
+<table>
+<thead><tr><th>Feature</th><th>Free Tier</th><th>Paid Tier, per 1M tokens in USD</th></tr></thead>
+<tbody>
+<tr><th>Input price</th><th>Free of charge</th><th>$0.75 through December 31, 2026.\n$1.50 starting January 1, 2027.</th></tr>
+<tr><td>Output price (including thinking tokens)</td><td>Free of charge</td><td>$3.75 through December 31, 2026.\n$7.50 starting January 1, 2027.</td></tr>
+<tr><td>Context caching price</td><td>Free of charge</td><td>$0.075 through December 31, 2026.\n$0.15 starting January 1, 2027.</td></tr>
+</tbody>
+</table>
+
+## Gemini Nano Banana 3 🍌 {#gemini-nano-banana-3}
+
+*[`gemini-nano-banana-3`](/docs/models/gemini-nano-banana-3)*
+
+Standard
+
+<table>
+<thead><tr><th>Feature</th><th>Free Tier</th><th>Paid Tier</th></tr></thead>
+<tbody>
+<tr><th>Input price</th><th>Not available</th><th>$1.50 (text/image/video)</th></tr>
+<tr><td>Output price</td><td>Not available</td><td>$7.50 (text and thinking)\n$30.00 (images)\nEquivalent to $0.0336 per 1K image,\n$0.0504 per 2K image</td></tr>
+</tbody>
+</table>
+
+Batch
+
+<table>
+<tbody>
+<tr><th>Input price</th><th>Not available</th><th>$0.75 (text/image/video)</th></tr>
+<tr><td>Output price</td><td>Not available</td><td>$3.75 (text and thinking)\n$15.00 (images)\nEquivalent to $0.0168 per 1K image</td></tr>
+</tbody>
+</table>
+
+## Gemini 3.8 Flash TTS {#gemini-3.8-flash-tts}
+
+*[`gemini-3.8-flash-tts`](/docs/models/gemini-3.8-flash-tts)*
+
+Standard
+
+<table>
+<tbody>
+<tr><th>Input price</th><th>Free of charge</th><th>$0.50 (text)</th></tr>
+<tr><td>Output price</td><td>Free of charge</td><td>$9.00 (audio)</td></tr>
+</tbody>
+</table>
+
+## Gemini 2.5 Flash Image (Nano Banana) 🍌 {#gemini-2.5-flash-image}
+
+*[`gemini-2.5-flash-image`](/docs/models/gemini-2.5-flash-image)*
+
+> **Warning:** Gemini 2.5 Flash Image
+> (`gemini-2.5-flash-image`) is [deprecated](/docs/deprecations) and will be shut
+> down on March 15, 2027; migrate to [Gemini 3.1 Flash Lite Image](/docs/models/gemini-3.1-flash-lite-image).
+
+Standard
+
+<table>
+<tbody>
+<tr><th>Input price</th><th>Not available</th><th>$0.30 (text / image)</th></tr>
+<tr><td>Output price</td><td>Not available</td><td>$0.039 per image*</td></tr>
+</tbody>
+</table>
+"""
+
+
+def test_parse_new_html_table_pricing_and_nano_banana_3():
+    p = g.parse_pricing(HTML_SAMPLE, TODAY)
+    assert g.format_problems(p) == []
+    assert (p["gemini-3.8-flash"]["input"], p["gemini-3.8-flash"]["output"], p["gemini-3.8-flash"]["cache"]) == (0.75, 3.75, 0.075)
+    assert p["gemini-3.8-flash"]["schedule"] == [{"from": "2027-01-01", "input": 1.5, "output": 7.5, "cache": 0.15}]
+    nb3 = p["gemini-nano-banana-3"]
+    assert (nb3["input"], nb3["output"], nb3["per_image"]) == (1.5, 7.5, 0.0336)
+    assert nb3["per_image_2k"] == 0.0504                       # 설정에서 2K를 고르면 쓰는 단가(Batch 칸 값이 아님)
+    assert p["gemini-2.5-flash-image"]["per_image_2k"] is None   # 2K 단가가 없는 모델은 지어내지 않음
+    assert p["gemini-2.5-flash-image"]["shutdown"] == "2027-03-15"
+    rec = g.recommend(p, None)
+    assert rec == {"text": "gemini-3.8-flash", "image": "gemini-nano-banana-3", "tts": "gemini-3.8-flash-tts"}
+    assert "gemini-2.5-flash-image" not in g.candidates("image", p, None)
+    assert "나노바나나" in g.image_model_badge("gemini-nano-banana-3", p)

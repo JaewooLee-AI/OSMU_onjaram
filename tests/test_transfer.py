@@ -238,7 +238,8 @@ def test_work_part_moves_posts_photos_card_images_and_rebases_paths(sender):
     (ASSETS_DIR / "202611").mkdir(parents=True, exist_ok=True)
     (ASSETS_DIR / photo_rel).write_bytes(b"JPEGDATA")
     with db.get_conn() as conn:
-        conn.execute("insert into assets (id, rel_path, filename, sha256, byte_size) values ('a1', ?, 'abc.jpg', 'sha1', 8)", (photo_rel,))
+        conn.execute("insert into assets (id, rel_path, filename, sha256, byte_size, source, category, tags, is_favorite, prompt, cost_usd) "
+                     "values ('a1', ?, 'abc.jpg', 'sha1', 8, 'ai', '블로그', '[\"창가\"]', 1, 'calm window', 0.067)", (photo_rel,))
         conn.execute("insert into vision_cache (image_sha256, prompt_version, quality, caption) values ('sha1', 'v1', 'economy', '거실 사진')")
     cid = repo.insert_campaign(source_type="manual", status="draft", memo="메모")["id"]
     card_dir = db.DATA_DIR / "exports" / "cards" / cid / "20261106-000000"
@@ -277,6 +278,9 @@ def test_work_part_moves_posts_photos_card_images_and_rebases_paths(sender):
     assert c["card_export_dir"] == str(card_dir) and (card_dir / "slide_01.png").read_bytes() == b"PNG1"
     with db.get_conn() as conn:
         assert conn.execute("select caption from vision_cache").fetchone()[0] == "거실 사진"
+    moved = repo.find_asset_by_rel_path(photo_rel)                     # 이미지 보관함 칸도 그대로(AI가 '내 사진'으로 바뀌지 않음)
+    assert (moved["source"], moved["category"], moved["tags"], moved["is_favorite"], moved["prompt"], moved["cost_usd"]) == (
+        "ai", "블로그", ["창가"], True, "calm window", 0.067)
     # 한 번 더 가져와도 이 PC의 글은 건드리지 않는다
     repo.update_campaign(cid, title="이 PC에서 고침")
     again = transfer.import_bundle(raw, ["work"])

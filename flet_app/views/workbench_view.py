@@ -43,7 +43,8 @@ from flet_app.image_src import image_or_placeholder
 from flet_app.kit_picker import kit_dropdown
 from flet_app.dialogs import ask_save_before_leave, confirm, confirm_delete_campaign
 from flet_app.state import AppState
-from flet_app.theme import BRAND_COLORS, STATUS_LABELS, display_title, fs
+from flet_app.views.asset_vault_view import open_vault_picker
+from flet_app.theme import BRAND_COLORS, FONT_BOLD, FONT_SEMIBOLD, STATUS_LABELS, SURFACE, display_title, fs, page_header
 
 _STATUS_STYLES = {
     "success": ("#1B6E3C", "#E8F5E9"),
@@ -169,7 +170,8 @@ def _build_sim_panel(campaign_id: str, scale: float, sim_state: dict, refresh_si
 
     return ft.Column(
         [
-            ft.Text("📱 채널 시뮬레이터", weight=ft.FontWeight.BOLD, size=fs(14, scale)),
+            ft.Row([ft.Icon(ft.Icons.DEVICES_OUTLINED, size=18, color=BRAND_COLORS["primary"]),
+                    ft.Text("채널 시뮬레이터", font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD, size=fs(14, scale))], spacing=6),
             channel_group,
             *toggles,
             ft.Container(content=preview, padding=ft.Padding.only(top=8)),
@@ -310,17 +312,22 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
 
     return ft.Column(
         [
-            ft.Text("워크벤치", size=fs(24, scale), weight=ft.FontWeight.BOLD),
-            ft.Row([
-                selector,
-                ft.OutlinedButton("📚 보관함", on_click=lambda e: state.navigate_to_library() if state.navigate_to_library else None,
-                                  tooltip=f"최근 {RECENT_LIMIT}개만 목록에 보입니다. 더 많은 글은 보관함에서 검색하세요"),
-                ft.IconButton(icon=ft.Icons.DELETE_OUTLINE, on_click=on_delete, tooltip="삭제"),
-                ft.FilledButton("➕ 새 콘텐츠", on_click=on_new),
-            ]),
-            ft.Divider(),
+            page_header(
+                "워크벤치",
+                icon=ft.Icons.EDIT_OUTLINED,
+                actions=[
+                    ft.OutlinedButton("보관함", icon=ft.Icons.FOLDER_OUTLINED,
+                                      on_click=lambda e: state.navigate_to_library() if state.navigate_to_library else None,
+                                      tooltip=f"최근 {RECENT_LIMIT}개만 목록에 보입니다. 더 많은 글은 보관함에서 검색하세요"),
+                    ft.IconButton(icon=ft.Icons.DELETE_OUTLINE, on_click=on_delete, tooltip="삭제"),
+                    ft.FilledButton("새 콘텐츠", icon=ft.Icons.ADD, on_click=on_new),
+                ],
+                scale=scale,
+            ),
+            ft.Row([selector]),
+            ft.Divider(color=SURFACE["border"]),
             ft.Row(
-                [content_box, ft.VerticalDivider(width=1), sim_box],
+                [content_box, ft.VerticalDivider(width=1, color=SURFACE["border"]), sim_box],
                 expand=True,
                 vertical_alignment=ft.CrossAxisAlignment.START,
             ),
@@ -469,7 +476,8 @@ def _build_campaign_editor(
     mode_group.on_change = on_mode_change
 
     controls += [
-        ft.Text("🎚️ 콘텐츠 모드", weight=ft.FontWeight.BOLD, size=fs(13, scale)),
+        ft.Row([ft.Icon(ft.Icons.TUNE, size=16, color=BRAND_COLORS["primary"]),
+                ft.Text("콘텐츠 모드", font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD, size=fs(13, scale))], spacing=6),
         mode_group,
         mode_caption,
     ]
@@ -493,7 +501,8 @@ def _build_campaign_editor(
 
     type_group.on_change = on_type_change
     controls += [
-        ft.Text("🧩 글 유형", weight=ft.FontWeight.BOLD, size=fs(13, scale)),
+        ft.Row([ft.Icon(ft.Icons.CATEGORY_OUTLINED, size=16, color=BRAND_COLORS["primary"]),
+                ft.Text("글 유형", font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD, size=fs(13, scale))], spacing=6),
         type_group,
         type_caption,
     ]
@@ -501,7 +510,7 @@ def _build_campaign_editor(
     # --- 웹 검색 자료 보강(선택) ----------------------------------------------
     # 글마다 켜고 끈다. 처음 값은 ⚙️ 설정 → 📣 생성 채널의 기본값(ai_workers/web_research.py).
     web_ok, web_why = web_research.available()
-    web_switch = ft.Switch(label="🔎 웹 검색으로 자료 보강", value=web_ok and web_research.enabled_for(campaign),
+    web_switch = ft.Switch(label="웹 검색으로 자료 보강", value=web_ok and web_research.enabled_for(campaign),
                            disabled=not web_ok)
     controls += [
         web_switch,
@@ -522,8 +531,9 @@ def _build_campaign_editor(
         ),
     )
     controls += [
-        ft.Text(f"🎨 원고 서식 — 템플릿 {formatting.TEMPLATES[kit_design['template']]['label']} (🧵 브랜드 킷에서 변경)",
-                weight=ft.FontWeight.BOLD, size=fs(13, scale)),
+        ft.Row([ft.Icon(ft.Icons.FORMAT_PAINT_OUTLINED, size=16, color=BRAND_COLORS["primary"]),
+                ft.Text(f"원고 서식 — 템플릿 {formatting.TEMPLATES[kit_design['template']]['label']} (브랜드 킷에서 변경)",
+                        font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD, size=fs(13, scale))], spacing=6),
         strength_group,
         ft.Text("소제목·굵게·형광·인용구·구분선·요약 박스를 초안과 같은 호출에서 함께 만듭니다. "
                 "컴플라이언스 검수는 서식 없는 본문 그대로 합니다.", size=fs(10, scale), color=BRAND_COLORS["text_muted"]),
@@ -674,15 +684,32 @@ def _build_campaign_editor(
     def on_pick_videos(e: ft.Event) -> None:
         confirm(page, "동영상 올리기", VIDEO_NOTICE, lambda: page.run_task(pick_videos), ok_label="확인하고 올리기", danger=False)
 
+    def on_pick_from_vault(e: ft.Event) -> None:
+        def _apply(items: list[dict]) -> None:
+            added = 0
+            for it in items:
+                rel = it.get("rel_path") or ""
+                if rel and rel not in attached:
+                    attached.append(rel)
+                    repo.increment_asset_usage(rel)
+                    added += 1
+            if added:
+                _after_added(f"보관함에서 {added}장을 불러왔습니다.")
+
+        open_vault_picker(page, state, multi=True, title="이미지 보관함에서 블로그 사진 고르기", on_pick=_apply,
+                          campaign_id=campaign_id)
+
     _render_photos()
     _render_cost()
 
     controls += [
         ft.Row([
-            ft.Text("📷 사진", weight=ft.FontWeight.BOLD, size=fs(13, scale)),
+            ft.Icon(ft.Icons.PHOTO_LIBRARY_OUTLINED, size=16, color=BRAND_COLORS["primary"]),
+            ft.Text("사진", font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD, size=fs(13, scale)),
             ft.OutlinedButton("사진 추가 (1280px JPEG로 자동 축소 저장)", icon=ft.Icons.UPLOAD_FILE, on_click=on_pick_photos),
+            ft.OutlinedButton("보관함에서 고르기", icon=ft.Icons.COLLECTIONS_OUTLINED, on_click=on_pick_from_vault),
             ft.OutlinedButton("동영상 추가 (대표 장면 → 블로그 사진)", icon=ft.Icons.VIDEO_CALL, on_click=on_pick_videos),
-        ], wrap=True),
+        ], wrap=True, spacing=6),
         photo_row,
         upload_status,
         cost_box,
@@ -696,7 +723,7 @@ def _build_campaign_editor(
     ai_status = ft.Text("", size=fs(11, scale))
     ai_spinner = ft.ProgressRing(width=16, height=16, stroke_width=2, visible=False)
     ai_button = ft.OutlinedButton(
-        "🎨 사진 자리를 AI 이미지로 채우기", icon=ft.Icons.AUTO_AWESOME,
+        "사진 자리를 AI 이미지로 채우기", icon=ft.Icons.AUTO_AWESOME,
         disabled=not (ai_est and ai_est["count"] and ai_est["model"] is not None),
     )
 
@@ -803,7 +830,7 @@ def _build_campaign_editor(
     # (content_writer도 repo.begin_processing으로 한 번 더 막는다).
     is_processing = campaign.get("status") == "processing"
     can_generate = bool(memo_field.value.strip() or campaign.get("source_url")) and not is_processing
-    generate_button = ft.FilledButton("🪄 만들기", disabled=not can_generate, expand=True)
+    generate_button = ft.FilledButton("만들기", icon=ft.Icons.AUTO_AWESOME, disabled=not can_generate, expand=True)
     # 이번에 만들 것 — 기본값은 ⚙️ 설정 → 📣 생성 채널의 '기본 생성 대상'. 글마다 바꿔서 만들 수 있다.
     out_defaults = set(outputs.default_outputs())
     out_checks = {key: ft.Checkbox(label=label, value=key in out_defaults) for key, label in outputs.OUTPUT_LABELS.items()}
@@ -941,7 +968,7 @@ def _build_campaign_editor(
                 "만들며(카드뉴스를 끄면 카드는 이미지 없이 기획만), 영상 만들기·AI 이미지는 비용 확인을 거쳐 각 탭에서 합니다.",
                 size=fs(10, scale), color=BRAND_COLORS["text_muted"]),
         ft.Row([
-            ft.OutlinedButton("💾 저장", on_click=on_save, expand=True),
+            ft.OutlinedButton("저장", icon=ft.Icons.SAVE_OUTLINED, on_click=on_save, expand=True),
             generate_button,
         ]),
         ft.Row([gen_spinner, gen_status], spacing=8),
@@ -951,12 +978,13 @@ def _build_campaign_editor(
     # --- 생성된 콘텐츠 -----------------------------------------------------------
     split = len(controls)       # 여기까지가 '입력·설정', 이 아래가 '결과'
     studio_row = ft.Row([
-        ft.FilledButton("🃏 카드·쇼츠 열기", on_click=lambda e: open_studio() if open_studio else None),
-        ft.Text("카드뉴스·쇼츠는 왼쪽 메뉴의 🃏 카드·쇼츠 화면에서 그림을 크게 보며 만듭니다.", size=fs(11, scale), color=BRAND_COLORS["text_muted"]),
+        ft.FilledButton("카드·쇼츠 열기", icon=ft.Icons.COLLECTIONS_OUTLINED, on_click=lambda e: open_studio() if open_studio else None),
+        ft.Text("카드뉴스·쇼츠는 왼쪽 메뉴의 카드·쇼츠 화면에서 그림을 크게 보며 만듭니다.", size=fs(11, scale), color=BRAND_COLORS["text_muted"]),
     ], spacing=10, wrap=True)
     if campaign.get("content"):
-        controls.append(ft.Divider())
-        controls.append(ft.Text("✏️ 생성된 콘텐츠", weight=ft.FontWeight.BOLD, size=fs(14, scale)))
+        controls.append(ft.Divider(color=SURFACE["border"]))
+        controls.append(ft.Row([ft.Icon(ft.Icons.ARTICLE_OUTLINED, size=18, color=BRAND_COLORS["primary"]),
+                                ft.Text("생성된 콘텐츠", font_family=FONT_BOLD, weight=ft.FontWeight.BOLD, size=fs(14, scale))], spacing=6))
         controls += _publish_check_box(campaign, scale)
         controls.append(_build_channel_tabs(page, campaign, title_field, scale, reload, refresh_sim))
         controls += _build_format_section(page, campaign, scale, reload, refresh_sim, strength_group)
@@ -1027,11 +1055,11 @@ def _build_campaign_editor(
         queue_status = ft.Text("", size=fs(12, scale), color="#1B6E3C")
         queue_spinner = ft.ProgressRing(width=16, height=16, stroke_width=2, visible=False)
         regenerate_button = ft.OutlinedButton(
-            "🔁 블로그만 다시 만들기", on_click=on_regenerate_guarded, expand=True, disabled=is_processing
+            "블로그만 다시 만들기", icon=ft.Icons.REFRESH, on_click=on_regenerate_guarded, expand=True, disabled=is_processing
         )
         controls += [
             ft.Row([
-                ft.FilledButton("🚀 네이버 게시 대기열로", on_click=on_queue, expand=True),
+                ft.FilledButton("네이버 게시 대기열로", icon=ft.Icons.SEND_OUTLINED, on_click=on_queue, expand=True),
                 regenerate_button,
             ]),
             ft.Row([queue_spinner, queue_status], spacing=8),
@@ -1095,20 +1123,87 @@ def _build_campaign_editor(
         failed = notice["text"].startswith("❌")
         row = [ft.Text(notice["text"], size=fs(12, scale), color="#B3261E" if failed else "#1B6E3C", expand=True)]
         if notice.get("cards") and open_studio and not failed:
-            row.append(ft.FilledButton("🃏 카드·쇼츠에서 보기", on_click=lambda e: open_studio()))
+            row.append(ft.FilledButton("카드·쇼츠에서 보기", icon=ft.Icons.COLLECTIONS_OUTLINED, on_click=lambda e: open_studio()))
         notice_box = [ft.Container(content=ft.Row(row, spacing=12, vertical_alignment=ft.CrossAxisAlignment.START),
                                    bgcolor="#FDECEA" if failed else "#E8F3EC", padding=12, border_radius=8)]
 
     if campaign.get("content"):
         # 글을 다 쓴 뒤에는 결과를 맨 위에 보여 주고, 메모·설정·다시 만들기는 접어 둔다(스크롤로 내려가지 않게).
         controls = (controls[:1]
-                    + collapsible("✍️ 메모·설정 · 다시 만들기 — 메모·정보·콘텐츠 모드·사진을 고치고 다시 만들려면 펼치세요",
-                                  ft.Column(controls[1:split], spacing=10), initially_open=False)
+                    + [_memo_panel(campaign, ft.Column(controls[1:split], spacing=10), scale, state)]
                     + [studio_row] + controls[split:])
     else:
         controls = controls[:split] + [studio_row] + controls[split:]
     controls = notice_box + controls
     return ft.Column(controls, spacing=10, scroll=ft.ScrollMode.AUTO, expand=True)
+
+
+MEMO_HINT_KEY = "workbench_memo_hint_seen"
+
+
+def memo_summary(campaign: dict) -> str:
+    """접힌 메모 칸에 보여 줄 한 줄: 메모 앞부분 · 글 유형 · 사진 수 · 웹 검색."""
+    memo = " ".join((campaign.get("memo") or "").split())
+    parts = [f"“{memo[:46]}{'…' if len(memo) > 46 else ''}”" if memo else "메모 없음"]
+    if campaign.get("post_type"):
+        parts.append(post_types.label_of(campaign["post_type"]))
+    n = len(campaign.get("storage_file_paths") or [])
+    if n:
+        parts.append(f"사진 {n}장")
+    if web_research.enabled_for(campaign):
+        parts.append("웹 검색 켬")
+    return " · ".join(parts)
+
+
+def _memo_panel(campaign: dict, body: ft.Control, scale: float, state: AppState | None) -> ft.Control:
+    """글을 다 쓴 뒤 메모·설정을 접어 두는 칸. 예전에는 글자 버튼 한 줄이라 처음 쓰는 사람에게 메모가 사라진 것처럼
+    보여서, 테두리 있는 카드로 메모 앞부분을 보여 주고 [고쳐서 다시 만들기] 버튼으로 펼친다. 펼친 상태는 글마다 기억한다."""
+    cid = campaign["id"]
+    opened = bool(state.memo_open.get(cid)) if state is not None else False
+    hint_seen = bool(repo.get_app_state(MEMO_HINT_KEY, False))
+    box = ft.Container(content=body, visible=opened, padding=ft.Padding.only(top=10))
+    toggle_btn = ft.FilledButton("", icon=ft.Icons.EDIT_NOTE)
+    hint = ft.Text("💡 글을 만들면 메모와 설정은 이 칸에 접어 둡니다. 메모를 고쳐 다시 만들려면 오른쪽 버튼을 누르세요.",
+                   size=fs(11, scale), color="#8A5A2B", visible=not hint_seen and not opened)
+
+    def paint() -> None:
+        toggle_btn.content = "접기" if box.visible else "고쳐서 다시 만들기"
+        toggle_btn.icon = ft.Icons.EXPAND_LESS if box.visible else ft.Icons.EDIT_NOTE
+        # 접혀 있을 때는 눈에 띄는 브랜드 색(찾아야 하는 버튼), 펼쳤을 때는 흰 바탕에 테두리(닫기는 덜 중요)
+        toggle_btn.bgcolor = SURFACE["card"] if box.visible else BRAND_COLORS["primary"]
+        toggle_btn.color = BRAND_COLORS["primary"] if box.visible else ft.Colors.WHITE
+        toggle_btn.icon_color = toggle_btn.color
+
+    def toggle(e: ft.Event) -> None:
+        box.visible = not box.visible
+        if state is not None:
+            state.memo_open[cid] = box.visible
+        if box.visible and hint.visible:
+            hint.visible = False
+            repo.set_app_state(MEMO_HINT_KEY, True)
+        paint()
+        panel.update()
+
+    toggle_btn.on_click = toggle
+    paint()
+    header = ft.Container(
+        content=ft.Row([
+            ft.Icon(ft.Icons.STICKY_NOTE_2_OUTLINED, color=BRAND_COLORS["primary"], size=22),
+            ft.Column([
+                ft.Text("내가 쓴 메모·설정", font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD, size=fs(13, scale)),
+                ft.Text(memo_summary(campaign), size=fs(11, scale), color=BRAND_COLORS["text_muted"],
+                        max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+            ], spacing=2, expand=True),
+            toggle_btn,
+        ], spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+        on_click=toggle, ink=True, border_radius=8,
+    )
+    panel = ft.Container(
+        content=ft.Column([header, hint, box], spacing=6),
+        bgcolor=SURFACE["subtle"], border=ft.Border.all(1, SURFACE["border_strong"]), border_radius=12,
+        padding=ft.Padding.symmetric(horizontal=14, vertical=10),
+    )
+    return panel
 
 
 def _tab_view(tabs: list) -> ft.Control:
@@ -1177,7 +1272,7 @@ def _build_channel_tabs(page: ft.Page, campaign: dict, title_field: ft.TextField
     )
     revise_status = ft.Text("", size=fs(12, scale))
     revise_spinner = ft.ProgressRing(width=16, height=16, stroke_width=2, visible=False)
-    revise_button = ft.FilledButton("✏️ 수정 반영", disabled=campaign.get("status") == "processing")
+    revise_button = ft.FilledButton("수정 반영", icon=ft.Icons.EDIT_OUTLINED, disabled=campaign.get("status") == "processing")
 
     def on_revise(e: ft.Event) -> None:
         repo.update_campaign(campaign_id, content=body_field.value)
@@ -1472,10 +1567,11 @@ def _build_format_section(page: ft.Page, campaign: dict, scale: float, reload, r
         save({**fmt, "items": []})
 
     busy = campaign.get("status") == "processing"
-    apply_button = ft.FilledButton("🎨 서식 다시 입히기" if items else "🎨 서식 적용 (재생성 없이)",
+    apply_button = ft.FilledButton("서식 다시 입히기" if items else "서식 적용 (재생성 없이)",
+                                   icon=ft.Icons.FORMAT_PAINT_OUTLINED,
                                    on_click=on_apply, disabled=busy,
                                    tooltip="본문 글자는 바꾸지 않고 서식만 고릅니다. 위 '원고 서식' 강도를 씁니다.")
-    head = f"🎨 서식 {len(items)}개" + (f" · 적용 안 됨 {len(unmatched)}개" if unmatched else "")
+    head = f"서식 {len(items)}개" + (f" · 적용 안 됨 {len(unmatched)}개" if unmatched else "")
     body = ft.Column(
         [
             ft.Text("오른쪽 네이버 미리보기에 서식이 입혀져 보입니다. 여기서 서식을 지우거나 바꿀 수 있습니다. "

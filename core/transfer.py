@@ -320,9 +320,12 @@ def _import_work(conn, work: dict) -> str:
         conn.execute(f"insert into campaigns ({', '.join(cols)}) values ({', '.join('?' * len(cols))})", tuple(encoded.values()))
         added += 1
 
+    # 보관함 칸(출처·분류·태그·즐겨찾기·프롬프트·비용 등)도 그대로 옮긴다 — 받는 PC에 있는 칸만, 예전 파일은 있는 칸만.
+    asset_cols = [r[1] for r in conn.execute("pragma table_info(assets)") if r[1] not in ("is_style_ref",)]
     for a in work.get("assets") or []:
-        conn.execute("insert or ignore into assets (id, rel_path, filename, sha256, width, height, byte_size) values (?, ?, ?, ?, ?, ?, ?)",
-                     (a.get("id"), a.get("rel_path"), a.get("filename"), a.get("sha256"), a.get("width"), a.get("height"), a.get("byte_size")))
+        cols = [k for k in asset_cols if k in a]
+        conn.execute(f"insert or ignore into assets ({', '.join(cols)}) values ({', '.join('?' * len(cols))})",
+                     tuple(a[k] for k in cols))
     for v in work.get("vision_cache") or []:
         conn.execute("insert or ignore into vision_cache (image_sha256, prompt_version, quality, caption) values (?, ?, ?, ?)",
                      (v.get("image_sha256"), v.get("prompt_version"), v.get("quality"), v.get("caption")))

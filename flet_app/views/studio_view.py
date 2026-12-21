@@ -28,7 +28,7 @@ from core import repo, storage
 from flet_app import outputs
 from flet_app.components.collapsible import collapsible
 from flet_app.state import AppState
-from flet_app.theme import BRAND_COLORS, fs
+from flet_app.theme import BRAND_COLORS, FONT_BOLD, FONT_MEDIUM, FONT_SEMIBOLD, SURFACE, fs, page_header
 from flet_app.dialogs import confirm
 from flet_app.views.card_studio import (
     _asset_label, _assets_of, _existing_paths, blog_only_extras, clip_note, load_storyboard, move_to_card_only, open_folder, render_one,
@@ -40,6 +40,7 @@ from flet_app.views.shorts_studio import (
     MOTION_OPTIONS, TEXT_MOTION_OPTIONS, TRANSITION_OPTIONS, describe_voice_estimate, estimate_voice, render_video, voice_note,
 )
 from flet_app.views.workbench_view import _label
+from flet_app.views.asset_vault_view import open_vault_picker
 
 PHOTO_TYPES = images.PHOTO_TYPES
 
@@ -51,22 +52,38 @@ def _u(control) -> None:
 
 def _section(title: str, step: str, *controls: ft.Control) -> ft.Container:
     return ft.Container(
-        content=ft.Column([ft.Text(f"{step}  {title}", weight=ft.FontWeight.BOLD, size=14), *controls], spacing=8),
-        border=ft.Border.all(1, "#1F000000"), border_radius=10, padding=14, bgcolor="#FFFFFF",
+        content=ft.Column([
+            ft.Row([
+                ft.Container(
+                    content=ft.Text(step, size=11, font_family=FONT_BOLD, color=BRAND_COLORS["primary"]),
+                    bgcolor="#EBF3ED",
+                    border_radius=6,
+                    padding=ft.Padding.symmetric(horizontal=8, vertical=2),
+                ),
+                ft.Text(title, font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD, size=14),
+            ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            *controls,
+        ], spacing=8),
+        border=ft.Border.all(1, SURFACE["border"]),
+        border_radius=12,
+        padding=14,
+        bgcolor=SURFACE["card"],
     )
+
 
 def build(page: ft.Page, state: AppState) -> ft.Control:
     scale = state.font_scale
-    S: dict = {"cid": None, "sb": None, "idx": 0, "paths": [], "report": None}
+    S: dict = {"cid": None, "sb": None, "idx": 0, "paths": [], "report": None, "tab": "plan"}
 
     # ------------------------------------------------------------------ 위쪽: 글 고르기 · 알림
     selector = ft.Dropdown(expand=True, label="카드·쇼츠를 만들 글", dense=True)
-    status = ft.Text("", size=fs(12, scale))
+    status = ft.Text("", size=fs(12, scale), visible=False)
     left_box, right_box = ft.Container(), ft.Container(expand=True)
 
     def say(msg: str, ok: bool = True) -> None:
         status.value = msg
         status.color = "#1B6E3C" if ok else "#B3261E"
+        status.visible = bool(msg)
         _u(status)
 
     def run_job(title: str, job, ok_message: str | None = None, after=None) -> None:
@@ -158,6 +175,59 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
     def follows_aspect() -> bool:
         return design_templates.get(design_dd.value or design_templates.DEFAULT_ID).layout in ("tri", "ed", "rp")
 
+    preset_row = ft.Row(spacing=8, wrap=True)
+
+    def _preset_colors(d) -> tuple[str, str, str]:
+        cols = dict(d.colors or {})
+        if palette_dd.value and palette_dd.value in design_templates.BRAND_PALETTES:
+            cols = dict(design_templates.BRAND_PALETTES[palette_dd.value]["colors"])
+        bg = cols.get("dark_bg") if d.variant == "dark" else cols.get("background", "#FAF8F5")
+        pri = cols.get("primary", "#35593F")
+        acc = cols.get("accent", "#E07A5F")
+        return bg or "#FAF8F5", pri, acc
+
+    def render_presets() -> None:
+        cur = design_dd.value or design_templates.DEFAULT_ID
+        cards: list[ft.Control] = []
+        for d in design_templates.choices(keep=[cur]):
+            if design_templates.is_legacy(d):
+                continue
+            selected = d.id == cur
+            bg, pri, acc = _preset_colors(d)
+            short_name = d.name.replace("온자람 ", "").replace(" (공감·회복)", "").replace(" (전문·신뢰)", "")
+            swatches = ft.Row([
+                ft.Container(width=12, height=12, border_radius=6, bgcolor=bg, border=ft.Border.all(1, SURFACE["border_strong"])),
+                ft.Container(width=12, height=12, border_radius=6, bgcolor=pri),
+                ft.Container(width=12, height=12, border_radius=6, bgcolor=acc),
+            ], spacing=4)
+            cards.append(
+                ft.Container(
+                    content=ft.Column([
+                        ft.Row([swatches], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+                        ft.Text(short_name, size=fs(11, scale),
+                                font_family=FONT_SEMIBOLD if selected else FONT_MEDIUM,
+                                color=BRAND_COLORS["primary_dark"] if selected else BRAND_COLORS["text"],
+                                max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+                    ], spacing=5, tight=True),
+                    width=168,
+                    padding=8,
+                    border_radius=10,
+                    bgcolor="#F3F8F4" if selected else SURFACE["card"],
+                    border=ft.Border.all(2 if selected else 1, BRAND_COLORS["primary"] if selected else SURFACE["border"]),
+                    ink=True,
+                    tooltip=d.description,
+                    on_click=lambda e, did=d.id: _pick_preset(did),
+                )
+            )
+        preset_row.controls = cards
+
+    def _pick_preset(did: str) -> None:
+        design_dd.value = did
+        _u(design_dd)
+        render_presets()
+        _u(preset_row)
+        refresh_photo_note()
+
     def refresh_photo_note() -> None:
         """사진을 올렸는데 카드에 안 들어가는 이유(디자인·종류별 사진 칸 수)를 미리 알려 준다."""
         have = len(_assets_of(S.get("campaign") or {}))
@@ -181,7 +251,8 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
         extras_box.data = extras
         aspect_dd.disabled = not follows_aspect()
         aspect_note.value = "" if follows_aspect() else "카드 크기는 온자람 디자인·3단 디자인에서만 바꿀 수 있습니다(지금 디자인은 4:5로 그립니다)."
-        for c in (photo_note, aspect_dd, aspect_note, extras_box):
+        render_presets()
+        for c in (photo_note, aspect_dd, aspect_note, extras_box, preset_row):
             _u(c)
 
     def sync_type() -> None:
@@ -274,6 +345,29 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
                     "② 다듬기의 '사진'에서 카드마다 고르세요.")
         draw()
         say(msg)
+
+    def on_pick_from_vault(e: ft.Event) -> None:
+        def _apply(items: list[dict]) -> None:
+            current = repo.get_campaign(S["cid"]) or {}
+            paths = list(current.get("card_photo_paths") or [])
+            blog = set(current.get("storage_file_paths") or [])
+            added = 0
+            for it in items:
+                rel = it.get("rel_path") or ""
+                if rel and rel not in paths and rel not in blog:
+                    paths.append(rel)
+                    repo.increment_asset_usage(rel)
+                    added += 1
+            repo.update_campaign(S["cid"], card_photo_paths=paths)
+            reload_state()
+            if S["sb"] is not None:
+                images.apply_mode(S["sb"])
+                save_storyboard(S["cid"], S["sb"])
+            draw()
+            say(f"✅ 보관함에서 사진 {added}장을 불러와 카드에 연결했습니다." if added else "이미 이 글에 연결된 사진입니다.")
+
+        open_vault_picker(page, state, multi=True, title="이미지 보관함에서 카드 사진 고르기", on_pick=_apply,
+                          campaign_id=S["cid"])
 
     VIDEO_NOTICE = ("동영상은 쇼츠의 사진 칸에 들어갑니다(원래 소리는 쓰지 않고 내레이션만 나옵니다).\n\n"
                     "올리기 전에 확인하세요.\n"
@@ -373,19 +467,25 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
         else:
             run_job("카드를 만드는 중입니다", job, after=offer_ai_fill)
 
-    make_button = ft.FilledButton("🃏 카드 만들기", icon=ft.Icons.AUTO_AWESOME, on_click=make_cards, height=44)
-    section_a = _section("카드 만들기", "①", ft.Row([type_dd, design_dd, palette_dd, aspect_dd, ft.OutlinedButton("미리보기", icon=ft.Icons.IMAGE_OUTLINED, on_click=on_preview)],
-                                                   spacing=8, wrap=True), aspect_note,
+    make_button = ft.FilledButton("카드 만들기", icon=ft.Icons.AUTO_AWESOME, on_click=make_cards, height=44)
+    section_a = _section("카드 만들기", "①",
+                         ft.Text("디자인 스타일 빠른 선택", size=fs(11, scale), font_family=FONT_SEMIBOLD, color=BRAND_COLORS["text_muted"]),
+                         preset_row,
+                         ft.Row([type_dd, design_dd, palette_dd, aspect_dd, ft.OutlinedButton("미리보기", icon=ft.Icons.IMAGE_OUTLINED, on_click=on_preview)],
+                                spacing=8, wrap=True), aspect_note,
                          type_hint, extras_box, ft.Row([count_dd, ft.OutlinedButton("카드용 사진 올리기", icon=ft.Icons.ADD_PHOTO_ALTERNATE, on_click=on_pick_photos),
+                                                         ft.OutlinedButton("보관함에서 고르기", icon=ft.Icons.COLLECTIONS_OUTLINED, on_click=on_pick_from_vault),
                                                          ft.OutlinedButton("쇼츠용 동영상 올리기", icon=ft.Icons.VIDEO_CALL, on_click=on_pick_videos),
                                             photo_note], spacing=10, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-                         *collapsible("⚙️ 고급 설정 (이미지 모드 · AI 기획 · 원고 직접 넣기)", ft.Column([mode_dd, ai_switch, source_field], spacing=8)),
+                         *collapsible("고급 설정 (이미지 모드 · AI 기획 · 원고 직접 넣기)", ft.Column([mode_dd, ai_switch, source_field], spacing=8)),
                          make_button, note)
 
     # ------------------------------------------------------------------ 왼쪽: 큰 미리보기
     def select(i: int) -> None:
         apply_edits(save_only=True)
         S["idx"] = i
+        if S["sb"] is not None and S["tab"] == "plan":
+            S["tab"] = "edit"
         draw()
 
     def draw_left() -> None:
@@ -420,13 +520,31 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
         def thumb(k: int, p: str) -> ft.Control:
             img = (ft.Image(src=_src(p, 160), width=tw, height=th, fit=ft.BoxFit.CONTAIN, border_radius=4) if p and os.path.exists(p)
                    else ft.Container(width=tw, height=th, bgcolor="#F3F1EC", border_radius=4))
-            badge = ft.Container(ft.Text(str(k + 1), size=fs(10, scale), color=ft.Colors.WHITE, weight=ft.FontWeight.BOLD),
-                                 bgcolor="#4A7C59" if k == i else "#99000000", border_radius=8,
-                                 padding=ft.Padding.symmetric(horizontal=6, vertical=1), left=3, top=3)
-            return ft.GestureDetector(on_tap=lambda e, k=k: select(k), mouse_cursor=ft.MouseCursor.CLICK, content=ft.Container(
-                content=ft.Stack([img, badge], width=tw, height=th),
-                border=ft.Border.all(3 if (k == i or k in stale) else 1, "#4A7C59" if k == i else ("#E0A030" if k in stale else "#1F000000")),
-                border_radius=6, padding=1, tooltip=f"{k + 1}번 · {preview.archetype_name(sb.card_slides[k].slide_type)}" if k < n else None))
+            border_color = BRAND_COLORS["primary"] if k == i else ("#E0A030" if k in stale else SURFACE["border"])
+            frame = ft.Container(
+                content=img,
+                border=ft.Border.all(2 if (k == i or k in stale) else 1, border_color),
+                border_radius=6,
+                padding=1,
+            )
+            label_txt = f"{k + 1:02d}" + (" *" if k in stale else "")
+            caption = ft.Text(
+                label_txt,
+                size=fs(10, scale),
+                font_family=FONT_BOLD if k == i else FONT_MEDIUM,
+                color=BRAND_COLORS["primary_dark"] if k == i else ("#B25E09" if k in stale else BRAND_COLORS["text_muted"]),
+            )
+            return ft.GestureDetector(
+                on_tap=lambda e, k=k: select(k),
+                mouse_cursor=ft.MouseCursor.CLICK,
+                content=ft.Column(
+                    [frame, caption],
+                    spacing=3,
+                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                    tight=True,
+                ),
+                tooltip=f"{k + 1}번 · {preview.archetype_name(sb.card_slides[k].slide_type)}" if k < n else None,
+            )
 
         thumbs = ft.Row([thumb(k, p) for k, p in enumerate(paths or [""] * n)], spacing=6, width=404)
         save_row: list[ft.Control] = []
@@ -613,9 +731,38 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
                              + [ft.DropdownOption(key=a.id, text=_asset_label(a)) for a in sb.assets])
             edit_refs.update({"photo": dd, "photo_initial": value})
             cur = sb.asset(slide.asset_id)
+
+            def on_replace_from_vault(e: ft.Event) -> None:
+                def _pick_one(items: list[dict]) -> None:
+                    if not items:
+                        return
+                    rel = items[0].get("rel_path") or ""
+                    if not rel:
+                        return
+                    current = repo.get_campaign(S["cid"]) or {}
+                    paths = list(current.get("card_photo_paths") or [])
+                    blog = set(current.get("storage_file_paths") or [])
+                    if rel not in paths and rel not in blog:
+                        paths.append(rel)
+                        repo.update_campaign(S["cid"], card_photo_paths=paths)
+                    repo.increment_asset_usage(rel)
+                    reload_state()
+                    target_path = str(storage.abs_path(rel))
+                    matched = next((a for a in S["sb"].assets if a.path == target_path), None)
+                    if matched is not None:
+                        S["sb"].card_slides[i].asset_id = matched.id
+                        S["sb"].card_slides[i].asset_locked = True
+                        save_storyboard(S["cid"], S["sb"])
+                        run_job(f"{i + 1}번 카드를 다시 그리는 중",
+                                lambda progress: (render_one(S["cid"], S["sb"], i), f"✅ {i + 1}번 카드 사진을 보관함 이미지로 바꿨습니다.")[1])
+
+                open_vault_picker(page, state, multi=False, title=f"{i + 1}번 카드 사진 교체", on_pick=_pick_one,
+                                  campaign_id=S["cid"])
+
             ai_btn = ft.OutlinedButton("AI 이미지 다시 만들기" if cur and cur.source == "ai" else "이 칸을 AI 이미지로", icon=ft.Icons.AUTO_AWESOME,
                                        on_click=lambda e: confirm_ai([i]), disabled=images.estimate(sb, [i])["model"] is None)
-            extra.append(ft.Row([dd, ai_btn], spacing=8, wrap=True))
+            vault_btn = ft.OutlinedButton("보관함에서 교체", icon=ft.Icons.COLLECTIONS_OUTLINED, on_click=on_replace_from_vault)
+            extra.append(ft.Row([dd, vault_btn, ai_btn], spacing=8, wrap=True))
             if not is_slot:
                 extra.append(ft.Text("이 카드는 보통 사진 없이 가운데에 목록·안내를 그립니다. 사진을 고르면 그 목록 대신 사진이 들어갑니다.",
                                      size=fs(10, scale), color=BRAND_COLORS["text_muted"]))
@@ -819,6 +966,52 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
         return _section("쇼츠 영상", "③", *items)
 
     # ------------------------------------------------------------------ 그리기
+    def _switch_tab(tab_key: str) -> None:
+        if tab_key != "plan" and S["sb"] is None:
+            say("먼저 ① 카드 기획에서 카드를 만들어 주세요.", ok=False)
+            return
+        apply_edits(save_only=True)
+        S["tab"] = tab_key
+        draw()
+
+    def _tab_bar() -> ft.Control:
+        has_sb = S["sb"] is not None
+        specs = [
+            ("plan", "① 카드 기획", ft.Icons.AUTO_AWESOME, False),
+            ("edit", "② 한 장 다듬기", ft.Icons.TUNE, not has_sb),
+            ("shorts", "③ 쇼츠 제작", ft.Icons.MOVIE_OUTLINED, not has_sb),
+        ]
+        pills: list[ft.Control] = []
+        for key, label, icon_name, disabled in specs:
+            active = S["tab"] == key
+            pills.append(
+                ft.Container(
+                    content=ft.Row(
+                        [
+                            ft.Icon(icon_name, size=15,
+                                    color=ft.Colors.WHITE if active else (BRAND_COLORS["text_muted"] if disabled else BRAND_COLORS["text"])),
+                            ft.Text(
+                                label,
+                                size=fs(12, scale),
+                                font_family=FONT_SEMIBOLD if active else FONT_MEDIUM,
+                                color=ft.Colors.WHITE if active else (BRAND_COLORS["text_muted"] if disabled else BRAND_COLORS["text"]),
+                            ),
+                        ],
+                        spacing=6,
+                        tight=True,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                    bgcolor=BRAND_COLORS["primary"] if active else (SURFACE["subtle"] if disabled else SURFACE["card"]),
+                    border=ft.Border.all(1, BRAND_COLORS["primary"] if active else SURFACE["border"]),
+                    border_radius=8,
+                    padding=ft.Padding.symmetric(horizontal=14, vertical=8),
+                    ink=not disabled,
+                    opacity=0.5 if disabled else 1.0,
+                    on_click=(None if disabled else (lambda e, k=key: _switch_tab(k))),
+                )
+            )
+        return ft.Row(pills, spacing=8, wrap=True)
+
     def draw() -> None:
         note.value = source_note()
         from_sb = S.pop("sync_from_sb", False) and S["sb"] is not None
@@ -826,15 +1019,24 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
             sb = S["sb"]
             if sb.card_format in packs:
                 type_dd.value = sb.card_format
-            design_dd.value, palette_dd.value = design_templates.split_id(sb.design_id)[0], design_templates.split_id(sb.design_id)[1]
+            base_did, pal_did = design_templates.split_id(sb.design_id)
+            valid_dids = {o.key for o in design_dd.options}
+            design_dd.value = base_did if base_did in valid_dids else design_templates.DEFAULT_ID
+            palette_dd.value = pal_did
             aspect_dd.value = sb.aspect if sb.aspect in CARD_ASPECTS else "4:5"
+        if S["sb"] is None:
+            S["tab"] = "plan"
         sync_type()
         if from_sb and str(len(S["sb"].card_slides)) in [o.key for o in count_dd.options]:
             count_dd.value = str(len(S["sb"].card_slides))
         refresh_photo_note()
         draw_left()
-        right_box.content = ft.Column([section_a] + ([section_b(), section_c()] if S["sb"] is not None else []),
-                                      spacing=12, scroll=ft.ScrollMode.AUTO, expand=True)
+        sec_a_wrap = ft.Container(content=section_a, visible=(S["tab"] == "plan"))
+        panel_controls: list[ft.Control] = [_tab_bar(), sec_a_wrap]
+        if S["sb"] is not None:
+            panel_controls.append(ft.Container(content=section_b(), visible=(S["tab"] == "edit")))
+            panel_controls.append(ft.Container(content=section_c(), visible=(S["tab"] == "shorts")))
+        right_box.content = ft.Column(panel_controls, spacing=12, scroll=ft.ScrollMode.AUTO, expand=True)
         for c in (left_box, right_box, photo_note, note):
             _u(c)
 
@@ -877,13 +1079,26 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
     state.studio_campaign_id = None
     refresh_selector(preferred)
     if not S["cid"]:
-        return ft.Column([ft.Text("🃏 카드·쇼츠", size=fs(24, scale), weight=ft.FontWeight.BOLD),
-                          ft.Text("만들 글이 없습니다. 워크벤치에서 [➕ 새 콘텐츠]로 메모를 쓰고 오세요.", color=BRAND_COLORS["text_muted"])])
+        return ft.Column([
+            page_header("카드·쇼츠", icon=ft.Icons.COLLECTIONS_OUTLINED, scale=scale),
+            ft.Text("만들 글이 없습니다. 워크벤치에서 [새 콘텐츠]로 메모를 쓰고 오세요.", color=BRAND_COLORS["text_muted"]),
+        ])
 
     return ft.Column([
-        ft.Row([ft.Text("🃏 카드·쇼츠", size=fs(24, scale), weight=ft.FontWeight.BOLD), selector,
-                ft.OutlinedButton("📚 보관함", on_click=lambda e: state.navigate_to_library() if state.navigate_to_library else None,
-                                  tooltip="최근 15개만 목록에 보입니다. 더 많은 글은 보관함에서 검색하세요")], spacing=16),
+        page_header(
+            "카드·쇼츠",
+            icon=ft.Icons.COLLECTIONS_OUTLINED,
+            actions=[
+                ft.OutlinedButton(
+                    "보관함",
+                    icon=ft.Icons.FOLDER_OUTLINED,
+                    on_click=lambda e: state.navigate_to_library() if state.navigate_to_library else None,
+                    tooltip="최근 15개만 목록에 보입니다. 더 많은 글은 보관함에서 검색하세요",
+                ),
+            ],
+            scale=scale,
+        ),
+        ft.Row([selector]),
         status,
         ft.Row([left_box, right_box], expand=True, vertical_alignment=ft.CrossAxisAlignment.START, spacing=16),
     ], expand=True, spacing=8)

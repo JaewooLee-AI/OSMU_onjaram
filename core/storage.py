@@ -21,7 +21,7 @@ import io
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 
 from PIL import Image, ImageOps
 
@@ -53,7 +53,18 @@ def normalize_image(raw: bytes) -> Tuple[bytes, int, int]:
     return buf.getvalue(), img.width, img.height
 
 
-def save_upload(raw: bytes, original_filename: str) -> str:
+def save_upload(
+    raw: bytes,
+    original_filename: str,
+    *,
+    source: str = "user",
+    category: str = "",
+    tags: Optional[List[str]] = None,
+    prompt: Optional[str] = None,
+    model_id: Optional[str] = None,
+    cost_usd: Optional[float] = None,
+    keep_original: bool = False,
+) -> str:
     """Stores an uploaded photo and returns its `rel_path`, which is the token
     that goes into the draft as `[IMAGE: rel_path]`.
 
@@ -62,8 +73,15 @@ def save_upload(raw: bytes, original_filename: str) -> str:
     cache warm across campaigns.
     """
     try:
-        data, width, height = normalize_image(raw)
-        ext = ".jpg"
+        if keep_original:
+            # 돈을 내고 만든 AI 이미지(카드·쇼츠용)는 줄이거나 다시 압축하지 않는다 — 2K로 만든 그림이 1280px JPEG가 되지 않게.
+            with Image.open(io.BytesIO(raw)) as im:
+                width, height = im.size
+                ext = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp"}.get(im.format or "", ".png")
+            data = raw
+        else:
+            data, width, height = normalize_image(raw)
+            ext = ".jpg"
     except Exception:
         # Not a decodable image (or an unusual format Pillow lacks a plugin
         # for) — store it verbatim rather than losing the marketer's file.
@@ -88,6 +106,12 @@ def save_upload(raw: bytes, original_filename: str) -> str:
         width=width,
         height=height,
         byte_size=len(data),
+        source=source,
+        category=category,
+        tags=tags,
+        prompt=prompt,
+        model_id=model_id,
+        cost_usd=cost_usd,
     )
     return rel_path
 

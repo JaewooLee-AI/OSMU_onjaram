@@ -11,10 +11,13 @@
 """
 from __future__ import annotations
 
+import base64
+
 import flet as ft
 
 from ai_workers.multi_llm_router import VENDORS, normalize_model_name, test_connection
-from core import google_catalog, repo
+from cards import images
+from core import google_catalog, repo, storage
 from core.crypto_utils import decrypt_api_key, encrypt_api_key
 from flet_app.components.collapsible import collapsible
 
@@ -243,6 +246,25 @@ def build_models_tab(page: ft.Page, scale: float, on_changed=None) -> ft.Control
         change_key = ft.TextButton("키 바꾸기", visible=has_key)
         result_box = ft.Column(spacing=8)
         fetched = (repo.get_app_state(google_catalog.STATE_KEY) or {}).get("fetched")
+        current_dropdowns: dict = {}
+
+        prefer_preview_cb = ft.Checkbox(label="최신 프리뷰 모델 우선 (나노바나나 최신 포함)", value=True)
+        img_tier_dd = ft.Dropdown(
+            label="이미지 모델 성향", width=210, dense=True, value="flash",
+            options=[
+                ft.DropdownOption(key="flash", text="가성비 고속 (Flash)"),
+                ft.DropdownOption(key="pro", text="최고 화질 (Pro)"),
+            ],
+        )
+        res_dd = ft.Dropdown(
+            label="이미지 해상도", width=190, dense=True,
+            value=(repo.get_app_settings().get("image_resolution") or "1K"),
+            options=[
+                ft.DropdownOption(key="1K", text="1K 경제형 (추천)"),
+                ft.DropdownOption(key="2K", text="2K 고화질"),
+            ],
+        )
+        res_dd.on_select = lambda e: repo.save_app_settings(image_resolution=res_dd.value or "1K")
 
         def say(msg: str, ok: bool = True) -> None:
             status.value = msg
@@ -262,29 +284,63 @@ def build_models_tab(page: ft.Page, scale: float, on_changed=None) -> ft.Control
 
         def show_choices() -> None:
             priced, available = found["priced"], found["available"]
-            rec = google_catalog.recommend(priced, available)
+            pref_prev = bool(prefer_preview_cb.value)
+            pref_pro = img_tier_dd.value == "pro"
+            rec = google_catalog.recommend(
+                priced, available, include_unpriced=True, prefer_latest_preview=pref_prev, prefer_pro=pref_pro,
+            )
             avail_set = set(available or [])
             slots = repo.get_slots()
             rows, dropdowns = [], {}
             for slot in google_catalog.RULES:
-                options = google_catalog.candidates(slot, priced, available)
+                if slot == "image":
+                    options = google_catalog.candidates(
+                        slot, priced, available,
+                        include_unpriced=True, prefer_latest_preview=pref_prev, prefer_pro=pref_pro,
+                    )
+                else:
+                    options = google_catalog.candidates(slot, priced, available)
                 current = repo.get_model(slots[slot]["model_ref"])
                 # 이미 쓰고 있는 Google 모델이 고를 수 있는 목록에 있으면 그대로 둔다(사용자가 고른 것을 추천으로 덮어쓰지 않음).
                 keep = current["model_id"] if (current and current["vendor"] == "google" and current["model_id"] in options) else None
                 other = current if (current and current["vendor"] != "google") else None   # Claude·GPT 등 직접 지정한 모델
                 chosen = (KEEP if other else None) or keep or rec[slot]
-                info = ft.Text("고급 설정에 등록한 모델과 단가를 그대로 씁니다." if chosen == KEEP else
-                               google_catalog.price_line(priced.get(chosen)) if chosen else "고를 수 있는 모델이 없습니다",
-                               size=fs(10, scale), color=BRAND_COLORS["text_muted"])
-                dd = ft.Dropdown(label=repo.MODEL_SLOTS[slot][0], width=600, dense=True, value=chosen,
-                                 options=[ft.DropdownOption(key=m, text=f"{priced[m]['name']}  ({m})"
-                                                            + ("  ← 추천" if m == rec[slot] else "") + ("  (지금 사용 중)" if m == keep else "")
-                                                            + ("" if m in avail_set else "  (키 목록에 없음)")) for m in options]
-                                 + ([ft.DropdownOption(key=KEEP, text=f"지금 설정 유지: {other['display_name']} ({other['vendor']})")] if other else []))
+                info = ft.Text(
+                    "고급 설정에 등록한 모델과 단가를 그대로 씁니다." if chosen == KEEP else
+                    (google_catalog.price_line(priced.get(chosen))
+                     if chosen and chosen in priced
+                     else ("API 키에서 새로 감지된 모델입니다 — 필요 시 아래 고급 설정에서 단가를 입력해 주세요."
+                           if chosen else "고를 수 있는 모델이 없습니다")),
+                    size=fs(10, scale), color=BRAND_COLORS["text_muted"],
+                )
 
-                def on_pick(e, info=info, dd=dd) -> None:
-                    info.value = ("고급 설정에 등록한 모델과 단가를 그대로 씁니다." if dd.value == KEEP
-                                  else google_catalog.price_line(priced.get(dd.value)))
+                def _opt_label(m: str) -> str:
+                    name = (priced.get(m) or {}).get("name") or m
+                    badge = google_catalog.image_model_badge(m, priced) if slot == "image" else ""
+                    txt = f"{name}  ({m})"
+                    if badge:
+                        txt += f"  [{badge}]"
+                    if m == rec[slot]:
+                        txt += "  ← 추천"
+                    if m == keep:
+                        txt += "  (지금 사용 중)"
+                    if m not in avail_set:
+                        txt += "  (키 목록에 없음)"
+                    return txt
+
+                dd = ft.Dropdown(
+                    label=repo.MODEL_SLOTS[slot][0], width=620, dense=True, value=chosen,
+                    options=[ft.DropdownOption(key=m, text=_opt_label(m)) for m in options]
+                    + ([ft.DropdownOption(key=KEEP, text=f"지금 설정 유지: {other['display_name']} ({other['vendor']})")] if other else []),
+                )
+
+                def on_pick(e, info=info, dd=dd, s=slot) -> None:
+                    if dd.value == KEEP:
+                        info.value = "고급 설정에 등록한 모델과 단가를 그대로 씁니다."
+                    elif dd.value and dd.value in priced:
+                        info.value = google_catalog.price_line(priced.get(dd.value))
+                    else:
+                        info.value = "API 키에서 새로 감지된 모델입니다 — 단가 미등록 상태에서도 바로 사용할 수 있습니다."
                     _refresh(info)
 
                 dd.on_select = on_pick
@@ -292,16 +348,20 @@ def build_models_tab(page: ft.Page, scale: float, on_changed=None) -> ft.Control
                 now = (f"지금: {current['display_name']} — 그대로 둡니다(바꾸려면 목록에서 고르세요)" if keep else
                        f"지금: {current['display_name']}" if current else "지금: 지정 안 됨")
                 rows.append(ft.Column([dd, ft.Text(now, size=fs(10, scale), color=BRAND_COLORS["text_muted"]), info], spacing=2))
+            current_dropdowns.clear()
+            current_dropdowns.update(dropdowns)
 
             def on_apply(e: ft.Event) -> None:
                 try:
                     done = google_catalog.apply({k: (None if d.value == KEEP else d.value) for k, d in dropdowns.items()}, priced)
+                    repo.save_app_settings(image_resolution=res_dd.value or "1K")
                     # 고른 모델이 없어 건너뛴 기능도 알려 준다(조용히 빠지지 않게)
                     done += [f"{repo.MODEL_SLOTS[k][0]}: 고른 모델이 없어 그대로 둠" for k, d in dropdowns.items() if not d.value]
                 except ValueError as exc:
                     say(f"❌ {exc}", ok=False)
                     return
                 found.clear()
+                current_dropdowns.clear()
                 rebuild()
                 page.show_dialog(ft.SnackBar(ft.Text("✅ 적용했습니다 — " + " / ".join(done))))
 
@@ -314,6 +374,57 @@ def build_models_tab(page: ft.Page, scale: float, on_changed=None) -> ft.Control
                 ft.Row([ft.FilledButton("적용", icon=ft.Icons.CHECK, on_click=on_apply)]),
             ]
             _refresh(result_box)
+
+        prefer_preview_cb.on_change = lambda e: show_choices() if found else None
+        img_tier_dd.on_select = lambda e: show_choices() if found else None
+
+        def on_test_image(e: ft.Event) -> None:
+            picked = (current_dropdowns.get("image").value if current_dropdowns.get("image") else None)
+            slot_model = repo.resolve_slot_model("image")
+            if picked and picked != KEEP:
+                model_id = picked
+            elif slot_model and slot_model.get("vendor") == "google":
+                model_id = slot_model["model_id"]
+            else:
+                say("시범 생성할 Google 이미지 모델을 먼저 불러오거나 슬롯에 지정해 주세요.", ok=False)
+                return
+            busy(True)
+            say(f"⏳ {model_id} ({res_dd.value or '1K'})로 시범 이미지 1장 생성 중…")
+
+            def _work() -> None:
+                try:
+                    data, ext, usage = images.test_generate_sample(model_id, image_size=res_dd.value or "1K")
+                except Exception as exc:  # noqa: BLE001
+                    say(f"❌ 이미지 시범 생성 실패: {str(exc)[:140]}", ok=False)
+                    return
+                finally:
+                    busy(False)
+                say(f"✅ {model_id} 시범 생성 완료 (토큰: 입력 {usage.get('in', 0)}, 출력 {usage.get('out', 0)})")
+                b64 = base64.b64encode(data).decode("ascii")
+                mime = "jpeg" if ext == ".jpg" else "png"
+
+                def save_to_vault(ev: ft.Event) -> None:
+                    storage.save_upload(
+                        data, f"sample_{model_id}{ext}",
+                        source="ai", category="감성 오브제", tags=["시범생성", "AI"], model_id=model_id,
+                    )
+                    page.pop_dialog()
+                    page.show_dialog(ft.SnackBar(ft.Text("✅ 시범 이미지를 보관함에 저장했습니다.")))
+
+                page.show_dialog(ft.AlertDialog(
+                    modal=True,
+                    title=ft.Text(f"시범 생성 결과 · {model_id} ({res_dd.value or '1K'})"),
+                    content=ft.Column([
+                        ft.Image(src=f"data:image/{mime};base64,{b64}", width=340, height=425, fit=ft.BoxFit.CONTAIN, border_radius=8),
+                        ft.Text("우측 하단 스파클 워터마크 여부와 한국 감성 색감을 확인하세요.", size=fs(11, scale), color=BRAND_COLORS["text_muted"]),
+                    ], tight=True, spacing=8, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+                    actions=[
+                        ft.OutlinedButton("보관함에 저장", icon=ft.Icons.BOOKMARK_ADD_OUTLINED, on_click=save_to_vault),
+                        ft.FilledButton("닫기", on_click=lambda ev: page.pop_dialog()),
+                    ],
+                ))
+
+            page.run_thread(_work)
 
         def on_fetch(e: ft.Event) -> None:
             typed = (key_field.value or "").strip() if key_field.visible else ""
@@ -385,8 +496,13 @@ def build_models_tab(page: ft.Page, scale: float, on_changed=None) -> ft.Control
                 ft.Row([ft.Text("✅ Google API 키 등록됨" if has_key else "🔑 Google API 키가 없습니다", size=fs(12, scale)),
                         change_key], spacing=8),
                 key_field,
-                ft.Row([fetch_btn, ft.OutlinedButton("단가만 다시 불러오기", icon=ft.Icons.REFRESH, on_click=on_refresh_prices),
-                        spinner], spacing=8, wrap=True),
+                ft.Row([
+                    fetch_btn,
+                    ft.OutlinedButton("단가만 다시 불러오기", icon=ft.Icons.REFRESH, on_click=on_refresh_prices),
+                    ft.OutlinedButton("이미지 1장 시범 생성", icon=ft.Icons.IMAGE_SEARCH_OUTLINED, on_click=on_test_image),
+                    spinner,
+                ], spacing=8, wrap=True),
+                ft.Row([prefer_preview_cb, img_tier_dd, res_dd], spacing=10, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
                 ft.Text(current_summary(), size=fs(11, scale)),
                 ft.Text(f"마지막으로 가격표를 불러온 날: {fetched}" if fetched else "아직 가격표를 불러온 적이 없습니다.",
                         size=fs(10, scale), color=BRAND_COLORS["text_muted"]),

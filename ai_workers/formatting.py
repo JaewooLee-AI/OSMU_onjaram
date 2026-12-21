@@ -130,7 +130,11 @@ def instruction(template: str, strength: str, has_photos: bool) -> Optional[str]
     if has_photos:
         lines.append("- 사진 설명: `[IMAGE: …]` 줄 바로 다음 줄에 `[사진 설명: 한 줄 설명]`을 둘 수 있습니다(사진에 실제로 보이는 것만).")
     elif lim["photo_hint"]:
-        lines.append(f"- 사진 자리 제안: 사진이 있으면 좋을 곳에 `[사진 제안: 어떤 사진]` 줄을 {lim['photo_hint']}개 이하로.")
+        lines.append(
+            f"- 사진 자리 제안: 사진이 있으면 좋을 곳에 `[사진 제안: 어떤 사진]` 줄을 {lim['photo_hint']}개 이하로. "
+            "장면마다 장소(실외 자연·거리·계절 풍경·빛과 그림자·실내 오브제)와 피사체가 서로 겹치지 않게 다양하게 제안하고, "
+            "'찻잔과 다이어리·창밖 바라보기·노트 쓰는 손·조명 켜진 방' 같은 뻔한 장면을 두 번 이상 쓰지 마세요."
+        )
     if template == "info":
         lines.append("- 정보형: 소제목으로 단계·항목을 나누고, 절차나 조건은 번호 목록으로 쓰세요. 요약 박스를 꼭 넣으세요." if lim["box"]
                      else "- 정보형: 소제목으로 단계·항목을 나누고, 절차나 조건은 번호 목록으로 쓰세요.")

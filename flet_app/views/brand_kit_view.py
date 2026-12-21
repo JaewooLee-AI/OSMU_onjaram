@@ -25,7 +25,7 @@ from core.brand_seed import KIT_PRESETS
 from flet_app.components.editable_table import ColumnSpec, EditableTable
 from flet_app.dialogs import ask_save_before_leave, confirm
 from flet_app.state import AppState
-from flet_app.theme import BRAND_COLORS, fs, palette_row
+from flet_app.theme import BRAND_COLORS, FONT_BOLD, FONT_SEMIBOLD, SURFACE, fs, page_header, palette_row
 
 FEW_SHOT_DELIMITER = "\n---\n"
 
@@ -255,28 +255,30 @@ def _build_kit_list(page: ft.Page, state: AppState, render, scale: float, kits: 
                 [
                     ft.Text(kit["name"], weight=ft.FontWeight.BOLD, size=fs(14, scale), expand=True),
                     *([ft.Text("기본 · 새 킷은 이 킷을 복사", size=fs(11, scale), color=BRAND_COLORS["text_muted"])] if i == 0 else []),
-                    ft.Text("✏️ 편집 중", size=fs(12, scale), color=BRAND_COLORS["primary"]) if selected
+                    ft.Row([ft.Icon(ft.Icons.EDIT_OUTLINED, size=14, color=BRAND_COLORS["primary"]),
+                            ft.Text("편집 중", size=fs(12, scale), font_family=FONT_SEMIBOLD, color=BRAND_COLORS["primary"])], spacing=4) if selected
                     else ft.TextButton("편집", on_click=lambda e, k=kit: select(k["id"])),
-                    ft.TextButton("📄 복제", on_click=lambda e, k=kit: on_duplicate(k)),
+                    ft.TextButton("복제", icon=ft.Icons.CONTENT_COPY_OUTLINED, on_click=lambda e, k=kit: on_duplicate(k)),
                     ft.TextButton("이름 변경", on_click=lambda e, k=kit: on_rename(k)),
-                    ft.TextButton("🗑️ 삭제", on_click=lambda e, k=kit: on_archive(k)),
+                    ft.TextButton("삭제", icon=ft.Icons.DELETE_OUTLINE, on_click=lambda e, k=kit: on_archive(k)),
                 ],
             ),
-            bgcolor="#EDE6DD" if selected else ft.Colors.WHITE,
-            border=ft.Border.all(1, "#14000000"),
-            border_radius=8,
-            padding=ft.Padding.symmetric(horizontal=12, vertical=4),
+            bgcolor="#EDE6DD" if selected else SURFACE["card"],
+            border=ft.Border.all(1, BRAND_COLORS["primary"] if selected else SURFACE["border"]),
+            border_radius=10,
+            padding=ft.Padding.symmetric(horizontal=12, vertical=6),
         ))
 
     controls: list[ft.Control] = [
-        ft.Text("🧵 킷 목록", weight=ft.FontWeight.BOLD),
+        ft.Row([ft.Icon(ft.Icons.STYLE_OUTLINED, size=18, color=BRAND_COLORS["primary"]),
+                ft.Text("킷 목록", font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD, size=fs(15, scale))], spacing=6),
         ft.Text(
             "사업 분야마다 킷을 두고, 워크벤치에서 글마다 어느 킷으로 쓸지 고릅니다. "
             "분야에 맞지 않는 킷을 고르면 다른 분야 내용이 섞이니, 글의 주제에 맞는 킷을 골라주세요.",
             size=fs(12, scale), color=BRAND_COLORS["text_muted"],
         ),
         *rows,
-        ft.Row([ft.FilledButton("➕ 새 킷 만들기", on_click=on_new)]),
+        ft.Row([ft.FilledButton("새 킷 만들기", icon=ft.Icons.ADD, on_click=on_new)]),
     ]
     if archived:
         controls.append(ft.ExpansionTile(
@@ -284,7 +286,7 @@ def _build_kit_list(page: ft.Page, state: AppState, render, scale: float, kits: 
             controls=[
                 ft.Row([
                     ft.Text(k["name"], expand=True, size=fs(13, scale)),
-                    ft.TextButton("↩️ 되살리기", on_click=lambda e, k=k: on_restore(k)),
+                    ft.TextButton("되살리기", icon=ft.Icons.RESTORE, on_click=lambda e, k=k: on_restore(k)),
                 ])
                 for k in archived
             ],
@@ -327,7 +329,7 @@ def _build_screen(page: ft.Page, state: AppState, render) -> ft.Control:
     )
 
     guardrail_enabled = ft.Switch(
-        label="🛡️ 의료법·표시광고법 컴플라이언스 가드레일",
+        label="의료법·표시광고법 컴플라이언스 가드레일",
         value=bool(existing.get("guardrail_enabled", True)),
     )
 
@@ -619,7 +621,8 @@ def _build_screen(page: ft.Page, state: AppState, render) -> ft.Control:
 
     history_section = ft.Column(
         [
-            ft.Text("🎲 제목 반복 방지", weight=ft.FontWeight.BOLD),
+            ft.Row([ft.Icon(ft.Icons.HISTORY, size=18, color=BRAND_COLORS["primary"]),
+                    ft.Text("제목 반복 방지", font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD)], spacing=6),
             ft.Text(
                 f"지금까지 생성한 제목 {history_count}건을 기억해, 새 제목이 과거 제목과 문장 구조까지 "
                 "겹치면 자동으로 다시 짓습니다. 이 이력은 캠페인을 삭제해도 남습니다.",
@@ -629,7 +632,7 @@ def _build_screen(page: ft.Page, state: AppState, render) -> ft.Control:
             ft.Row(
                 [
                     ft.TextButton(f"이력 {history_count}건 보기/숨기기", on_click=toggle_history),
-                    ft.TextButton("🗑️ 제목 이력 전체 삭제", on_click=lambda e: confirm(
+                    ft.TextButton("제목 이력 전체 삭제", icon=ft.Icons.DELETE_OUTLINE, on_click=lambda e: confirm(
                         page, "제목 이력을 모두 지울까요?", "지금까지 만든 제목 기억이 사라져, 예전 제목과 비슷한 제목이 다시 나올 수 있습니다. 되돌릴 수 없습니다.",
                         lambda: clear_history(e))),
                 ]
@@ -640,16 +643,17 @@ def _build_screen(page: ft.Page, state: AppState, render) -> ft.Control:
 
     return ft.Column(
         [
-            ft.Text("브랜드 킷", size=fs(24, scale), weight=ft.FontWeight.BOLD),
-            ft.Text(
+            page_header(
+                "브랜드 킷",
                 "여기 등록한 내용은 매 생성마다 프롬프트에 그대로 주입됩니다 (유사도 검색이 아니라 전체 주입).",
-                size=fs(12, scale),
-                color=BRAND_COLORS["text_muted"],
+                icon=ft.Icons.STYLE_OUTLINED,
+                scale=scale,
             ),
-            ft.Divider(),
+            ft.Divider(color=SURFACE["border"]),
             _build_kit_list(page, state, render, scale, kits, archived, kit_id),
-            ft.Divider(),
-            ft.Text(f"✏️ '{kit_name}' 킷 편집", size=fs(18, scale), weight=ft.FontWeight.BOLD),
+            ft.Divider(color=SURFACE["border"]),
+            ft.Row([ft.Icon(ft.Icons.EDIT_OUTLINED, size=18, color=BRAND_COLORS["primary"]),
+                    ft.Text(f"'{kit_name}' 킷 편집", size=fs(18, scale), font_family=FONT_BOLD, weight=ft.FontWeight.BOLD)], spacing=6),
             ft.Text(
                 "아래 값은 이 킷으로 쓰는 글에만 쓰입니다. 저장하지 않고 다른 킷이나 메뉴로 가려 하면 저장할지 묻습니다.",
                 size=fs(12, scale),
@@ -658,46 +662,52 @@ def _build_screen(page: ft.Page, state: AppState, render) -> ft.Control:
             industry,
             persona,
             tone_and_manner,
-            ft.Divider(),
-            ft.Text("🏭 핵심 팩트", weight=ft.FontWeight.BOLD),
+            ft.Divider(color=SURFACE["border"]),
+            ft.Row([ft.Icon(ft.Icons.FACT_CHECK_OUTLINED, size=16, color=BRAND_COLORS["primary"]),
+                    ft.Text("핵심 팩트", font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD)], spacing=6),
             core_facts_field,
-            ft.Divider(),
-            ft.Text("📖 용어집", weight=ft.FontWeight.BOLD),
+            ft.Divider(color=SURFACE["border"]),
+            ft.Row([ft.Icon(ft.Icons.MENU_BOOK_OUTLINED, size=16, color=BRAND_COLORS["primary"]),
+                    ft.Text("용어집", font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD)], spacing=6),
             terminology_table.build(),
-            ft.Divider(),
+            ft.Divider(color=SURFACE["border"]),
             mode_dropdown,
             mode_captions,
-            ft.Divider(),
-            ft.Text("🎨 원고 서식", weight=ft.FontWeight.BOLD),
+            ft.Divider(color=SURFACE["border"]),
+            ft.Row([ft.Icon(ft.Icons.FORMAT_PAINT_OUTLINED, size=16, color=BRAND_COLORS["primary"]),
+                    ft.Text("원고 서식", font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD)], spacing=6),
             ft.Row([design_template, design_strength], spacing=10, wrap=True),
             design_captions,
-            ft.Divider(),
-            ft.Text("🔍 SEO 키워드 (네이버 블로그 전용)", weight=ft.FontWeight.BOLD),
+            ft.Divider(color=SURFACE["border"]),
+            ft.Row([ft.Icon(ft.Icons.SEARCH, size=16, color=BRAND_COLORS["primary"]),
+                    ft.Text("SEO 키워드 (네이버 블로그 전용)", font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD)], spacing=6),
             ft.Text(
                 "이 킷의 분야 키워드만 넣어주세요. 키워드를 새로 고르거나 분야를 더하는 작업은 "
-                "⚙️ 설정 → 네이버 API에서 대상 킷을 고른 뒤 합니다.",
+                "설정 → 네이버 API에서 대상 킷을 고른 뒤 합니다.",
                 size=fs(12, scale), color=BRAND_COLORS["text_muted"],
             ),
             keywords_table.build(),
             *([freshness_banner] if freshness_banner else []),
-            ft.Divider(),
+            ft.Divider(color=SURFACE["border"]),
             few_shot_field,
             ft.Row([save_button, save_status]),
-            ft.Divider(thickness=3),
-            ft.Text("🏢 회사 공통 (모든 킷에 적용)", size=fs(18, scale), weight=ft.FontWeight.BOLD),
-            ft.Text("🎨 브랜드 컬러", weight=ft.FontWeight.BOLD),
+            ft.Divider(thickness=2, color=SURFACE["border_strong"]),
+            ft.Row([ft.Icon(ft.Icons.APARTMENT_OUTLINED, size=18, color=BRAND_COLORS["primary"]),
+                    ft.Text("회사 공통 (모든 킷에 적용)", size=fs(18, scale), font_family=FONT_BOLD, weight=ft.FontWeight.BOLD)], spacing=6),
+            ft.Text("브랜드 컬러", font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD),
             palette_row(scale=scale),
-            ft.Text("기업 · 채널", weight=ft.FontWeight.BOLD),
+            ft.Text("기업 · 채널", font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD),
             ft.Row([brand_name, sub_brand]),
             ft.Row([homepage, naver_blog_id, instagram_handle]),
             ft.Row([phone, email, address]),
-            ft.Divider(),
+            ft.Divider(color=SURFACE["border"]),
             guardrail_enabled,
-            ft.Text("🚫 금기어 치환 사전 (의료법·표시광고법)", weight=ft.FontWeight.BOLD),
+            ft.Row([ft.Icon(ft.Icons.BLOCK_OUTLINED, size=16, color="#B3261E"),
+                    ft.Text("금기어 치환 사전 (의료법·표시광고법)", font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD)], spacing=6),
             blacklist_table.build(),
             ft.Row([common_save_button, common_status]),
             guardrail_warning_box,
-            ft.Divider(),
+            ft.Divider(color=SURFACE["border"]),
             history_section,
         ],
         scroll=ft.ScrollMode.AUTO,

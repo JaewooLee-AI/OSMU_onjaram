@@ -58,7 +58,16 @@ from core.brand_seed import apply_seed_fixes, seed_if_empty  # noqa: E402
 from core.db import init_db  # noqa: E402
 
 from flet_app.state import FONT_SCALE_STATE_KEY, AppState  # noqa: E402
-from flet_app.theme import APP_FONTS, DEFAULT_FONT_SCALE, build_theme  # noqa: E402
+from flet_app.theme import (  # noqa: E402
+    APP_FONT,
+    APP_FONTS,
+    BRAND_COLORS,
+    DEFAULT_FONT_SCALE,
+    FONT_BOLD,
+    FONT_SEMIBOLD,
+    SURFACE,
+    build_theme,
+)
 from flet_app.views import (  # noqa: E402
     brand_kit_view,
     dashboard_view,
@@ -120,12 +129,13 @@ def main(page: ft.Page) -> None:
     # 고정한다 — 안 그러면 커스텀 텍스트 테마 색상이 다크 모드 기본값과 어긋나
     # 글자가 안 보이는 문제가 생긴다.
     page.theme_mode = ft.ThemeMode.LIGHT
+    page.bgcolor = SURFACE["canvas"]
     page.fonts = APP_FONTS                 # 한글 글꼴을 앱에 담아 씀(theme.APP_FONT)
     page.theme = build_theme(state.font_scale)
     page.window.width = 1280
     page.window.height = 860
 
-    body = ft.Container(expand=True, padding=20, content=ft.Text(""))
+    body = ft.Container(expand=True, padding=24, bgcolor=SURFACE["canvas"], content=ft.Text(""))
     current_index = [DEFAULT_INDEX]
 
     def show(index: int) -> None:
@@ -145,10 +155,34 @@ def main(page: ft.Page) -> None:
 
     state.request_rerender = rerender
 
+    rail_brand = ft.Container(
+        content=ft.Column(
+            [
+                ft.Container(
+                    content=ft.Text("온", size=16, font_family=FONT_BOLD, color=ft.Colors.WHITE),
+                    width=36,
+                    height=36,
+                    border_radius=10,
+                    bgcolor=BRAND_COLORS["primary"],
+                    alignment=ft.Alignment.CENTER,
+                ),
+                ft.Text("온자람", size=11, font_family=FONT_SEMIBOLD, color=BRAND_COLORS["primary_dark"]),
+            ],
+            spacing=4,
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+        ),
+        padding=ft.Padding.only(top=10, bottom=12),
+    )
+
     rail = ft.NavigationRail(
         selected_index=DEFAULT_INDEX,
         label_type=ft.NavigationRailLabelType.ALL,
-        min_width=90,
+        min_width=92,
+        bgcolor=SURFACE["rail"],
+        indicator_color="#DCE9DF",
+        leading=rail_brand,
+        selected_label_text_style=ft.TextStyle(size=11, font_family=FONT_SEMIBOLD, color=BRAND_COLORS["primary_dark"]),
+        unselected_label_text_style=ft.TextStyle(size=11, font_family=APP_FONT, color=BRAND_COLORS["text_muted"]),
         destinations=[
             ft.NavigationRailDestination(icon=icon, selected_icon=selected_icon, label=label)
             for icon, selected_icon, label, _ in DESTINATIONS
@@ -192,10 +226,16 @@ def main(page: ft.Page) -> None:
 
     state.navigate_to_library = go_to_library
 
+    def go_to_settings() -> None:
+        request_show(next(i for i, d in enumerate(DESTINATIONS) if d[3] is settings_view))
+
+    state.navigate_to_settings = go_to_settings
+
     page.add(
         ft.Row(
-            [rail, ft.VerticalDivider(width=1), body],
+            [rail, ft.VerticalDivider(width=1, color=SURFACE["border"]), body],
             expand=True,
+            spacing=0,
         )
     )
 

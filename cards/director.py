@@ -57,8 +57,10 @@ def _build_prompt(source: str, pack: dict, sequence: List[dict], kit: dict, bran
         "takeaway는 20자 안팎의 한 줄. 제목에서 강조할 말은 *별표*로 감쌉니다. "
         "steps·checklist·numbered 카드의 body_content는 한 줄에 항목 하나. big_number 카드는 stat_value에 원문 수치를 단위와 함께 그대로, stat_label에 한 줄 설명.\n"
         "call_to_action 카드는 lead_headline만 정성껏 쓰면 됩니다(연락처는 시스템이 채웁니다).\n"
-        "cover·body 카드의 image_prompt에는 그 카드에 어울리는 그림 장면을 영어 한 문장으로 쓰되(자연·빛·손·사물처럼 차분한 장면), "
-        "사람의 얼굴·글자·로고는 넣지 마세요. 다른 카드는 비워 두세요.\n\n"
+        "cover·body 카드의 image_prompt에는 그 카드 내용에 맞는 구체적인 장면(무엇이 어디에 있는지)을 영어 한 문장으로 쓰세요. "
+        "카드마다 장소와 중심 소재를 서로 다르게 고르세요(예: 골목길·강변·도서관·버스 정류장·옥상 정원·바닷가·숲길·부엌 식탁 중에서, "
+        "같은 소재를 두 번 쓰지 않기). 찻잔·노트·화분 같은 흔한 소품에 기대지 말고 카드 내용에서 장면을 찾으세요. "
+        "사람은 뒷모습·손·실루엣까지만, 얼굴·글자·로고는 넣지 마세요. 다른 카드는 비워 두세요.\n\n"
         "반드시 아래 JSON만 출력하세요:\n"
         '{"title": "콘텐츠 제목", "slides": [{"slide_type": "cover", "lead_headline": "...", "body_content": "...", '
         '"takeaway": "...", "stat_value": "", "stat_label": "", "badge": "", "image_prompt": ""}], '

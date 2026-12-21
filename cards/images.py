@@ -15,25 +15,36 @@
 """
 from __future__ import annotations
 
+import functools
+import io
 import os
+import random
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from cards import design_templates
+from PIL import Image, ImageOps
+
+from cards import design_templates, image_variety
 from cards.schema import EditableStoryboard, MediaAsset
-from core import repo
+from core import repo, storage
 from core.crypto_utils import decrypt_api_key
 
 IMAGE_MODES = {
     "own_only": "내 사진만 (AI 이미지 없음 · 비용 0)",
     "own_first": "내 사진 우선, 부족한 칸만 AI",
+    "vault_first": "보관함의 AI 이미지 우선(★ 먼저), 부족한 칸만 새 AI",
     "ai_first": "AI 이미지 우선 (직접 고른 카드 제외)",
 }
 # 사진·그림을 쓸 수 있는 카드 종류(안내·번호·표 카드는 인포그래픽/글로 그려 AI 이미지 비용을 아낀다)
 PHOTO_TYPES = ("cover", "body", "single", "quote")
-DEFAULT_STYLE = ("Soft, calm flat illustration or gentle natural scene (leaves, light, hands, objects), sage green and cream "
-                 "palette, warm and safe mood, plenty of empty space.")
-SAFETY_RULE = ("Do NOT depict any identifiable real person or face. ABSOLUTELY NO TEXT of any kind in the image: no letters, "
-               "words, numbers, signs, labels, captions, logos or watermarks.")
+DEFAULT_STYLE = (
+    "Authentic Korean editorial photography, realistic natural light, rich tonal depth, cinematic yet understated mood, "
+    "crisp focus with gentle background separation, clean composition with breathing room."
+)
+SAFETY_RULE = (
+    "Do NOT depict any identifiable real person or close-up face. ABSOLUTELY NO TEXT of any kind in the image: "
+    "no letters, words, numbers, wall signs, clinic plaques, nameplates, book covers with readable titles, "
+    "captions, logos, or watermarks."
+)
 _ASPECTS = (("16:9", 16 / 9), ("3:2", 3 / 2), ("4:3", 4 / 3), ("1:1", 1.0), ("4:5", 0.8), ("3:4", 0.75), ("9:16", 9 / 16))
 
 GenerateFn = Callable[[str, str, str], Tuple[bytes, str, Dict[str, Any]]]  # (모델 ID, 프롬프트, 화면비) → (바이트, 확장자, 사용량)
@@ -64,16 +75,55 @@ def _asset(sb: EditableStoryboard, asset_id: Optional[str]) -> Optional[MediaAss
     return sb.asset(asset_id)
 
 
+def vault_candidates(limit: int = 12) -> List[MediaAsset]:
+    """보관함에서 재사용할 이미지 후보(스타일 기준·★ 즐겨찾기·최신 순)를 돌려줍니다.
+    자동 배치는 AI로 만든 그림만 쓴다 — '내 사진'은 다른 글에서 그 글의 동의를 받고 올린 사람 사진일 수 있어서,
+    사용자가 보관함 고르기 창에서 직접 골라(다른 글 사진이면 확인 창을 거쳐) 넣을 때만 쓴다."""
+    rows, _ = repo.search_assets(kind="image", source="ai", limit=limit)
+    out: List[MediaAsset] = []
+    for idx, row in enumerate(rows, 1):
+        rel = row.get("rel_path") or ""
+        if not rel:
+            continue
+        p = str(storage.abs_path(rel))
+        if not os.path.exists(p):
+            continue
+        out.append(MediaAsset(
+            id=f"V{idx}",
+            kind="image",
+            source="vault",
+            path=p,
+            original_name=row.get("filename") or os.path.basename(rel),
+            width=int(row.get("width") or 0),
+            height=int(row.get("height") or 0),
+            description=row.get("prompt") or "",
+        ))
+    return out
+
+
 def apply_mode(sb: EditableStoryboard, user_assets: Optional[List[MediaAsset]] = None) -> None:
-    """모드에 맞게 내 사진을 사진 칸에 자동 배치합니다(직접 고른 카드는 그대로).
-    own_only·own_first는 올린 사진을 차례로 배치하고, ai_first는 자동 배치하지 않습니다."""
+    """모드에 맞게 내 사진(또는 보관함)을 사진 칸에 자동 배치합니다(직접 고른 카드는 그대로).
+    own_only·own_first는 올린 사진을, vault_first는 올린 사진 + 보관함 자산을 차례로 배치합니다."""
     users = [a for a in (user_assets if user_assets is not None else sb.assets) if a.source == "user" and a.kind == "image"]   # 동영상은 쇼츠 장면에서만 직접 고른다
     for s in sb.card_slides:
-        if not s.asset_locked and (_asset(sb, s.asset_id) is None or _asset(sb, s.asset_id).source == "user"):
+        cur = _asset(sb, s.asset_id)
+        if not s.asset_locked and (cur is None or cur.source in ("user", "vault")):
             s.asset_id = None
     if sb.image_mode == "ai_first":
         return
-    queue = list(users)
+    queue: List[MediaAsset] = list(users)
+    if sb.image_mode == "vault_first":
+        known_paths = {a.path for a in sb.assets} | {a.path for a in queue}
+        used_v = {int(a.id[1:]) for a in sb.assets if a.id.startswith("V") and a.id[1:].isdigit()}
+        for cand in vault_candidates():
+            if cand.path in known_paths:
+                continue
+            nxt = max(used_v, default=0) + 1
+            used_v.add(nxt)
+            v_asset = cand.model_copy(update={"id": f"V{nxt}"})
+            sb.assets.append(v_asset)
+            queue.append(v_asset)
+            known_paths.add(v_asset.path)
     for i in photo_slot_indexes(sb):
         s = sb.card_slides[i]
         if s.asset_locked or s.asset_id:
@@ -95,7 +145,7 @@ def ai_targets(sb: EditableStoryboard) -> List[int]:
             continue
         asset = _asset(sb, s.asset_id)
         # 이미 AI 이미지가 있는 칸은 다시 만들지 않는다(같은 비용을 두 번 쓰지 않게). 다시 만들려면 카드에서 사진을 '자동'으로 바꾼다.
-        if asset is None or (sb.image_mode == "ai_first" and asset.source == "user"):
+        if asset is None or (sb.image_mode == "ai_first" and asset.source in ("user", "vault")):
             out.append(i)
     return out
 
@@ -106,9 +156,19 @@ def estimate(sb: EditableStoryboard, only: Optional[List[int]] = None) -> Dict[s
     targets = list(only) if only is not None else ai_targets(sb)
     existing_ai = sum(1 for s in sb.card_slides if (_asset(sb, s.asset_id) is not None and _asset(sb, s.asset_id).source == "ai"))
     model = repo.resolve_slot_model("image")
-    per = model.get("per_image") if model else None
+    size = current_image_size()
+    per = repo.image_unit_price(model, size)
     return {"count": len(targets), "targets": targets, "model": model, "per_image": per, "existing_ai": existing_ai,
-            "total_usd": (per * len(targets)) if per is not None else None, "aspect": slot_aspect(sb)}
+            "total_usd": (per * len(targets)) if per is not None else None, "aspect": slot_aspect(sb), "size": size}
+
+
+def unpriced_note(est: Dict[str, Any]) -> str:
+    """단가를 모를 때의 안내. 2K인데 1K 단가만 있으면 1K로 대신 셈하지 않고 그렇다고 알린다."""
+    model = est.get("model") or {}
+    if est.get("size") == "2K" and model.get("per_image") is not None:
+        return (f"2K 단가 미등록(1K 단가 ${model['per_image']:g}보다 비쌉니다 — 설정 → 🤖 AI 연결·모델의 간편 설정에서 "
+                "가격표를 다시 읽거나 해상도를 1K로 바꾸면 예상 금액이 보입니다)")
+    return "단가 미등록(⚙️ 설정 → 🤖 AI 연결·모델에서 이미지 단가를 입력하면 예상 금액이 보입니다)"
 
 
 def describe_estimate(est: Dict[str, Any]) -> str:
@@ -122,16 +182,39 @@ def describe_estimate(est: Dict[str, Any]) -> str:
                 "(⚙️ 설정 → 🤖 AI 연결·모델에서 지정하고 '사용'을 켜세요).")
     name = est["model"]["display_name"]
     if est["total_usd"] is None:
-        return f"AI 이미지 {est['count']}장 · 모델 {name} · 단가 미등록(⚙️ 설정 → 🤖 AI 연결·모델에서 이미지 단가를 입력하면 예상 금액이 보입니다)"
-    return f"AI 이미지 {est['count']}장 · 모델 {name} · 예상 ${est['total_usd']:.3f} (장당 ${est['per_image']:g})"
+        return f"AI 이미지 {est['count']}장 · 모델 {name} · {unpriced_note(est)}"
+    return f"AI 이미지 {est['count']}장 · 모델 {name} · 예상 ${est['total_usd']:.3f} (장당 {est.get('size', '1K')} ${est['per_image']:g})"
 
 
-def build_prompt(sb: EditableStoryboard, index: int) -> str:
+def recent_ai_prompts(limit: int = 8) -> List[str]:
+    """보관함에 최근 쌓인 AI 그림 설명 — 새로 만들 때 같은 장소·빛·시점을 피하는 데 쓴다."""
+    try:
+        rows, _ = repo.search_assets(kind="image", source="ai", limit=limit)
+    except Exception:  # noqa: BLE001
+        return []
+    return [r.get("prompt") or "" for r in rows]
+
+
+def scene_of(sb: EditableStoryboard, index: int) -> str:
+    slide = sb.card_slides[index]
+    return (slide.image_prompt or "").strip() or f"{slide.lead_headline.replace('*', '')}의 분위기를 상징하는 차분한 장면"
+
+
+def build_prompt(sb: EditableStoryboard, index: int, variation: Optional[image_variety.Variation] = None,
+                 previous: str = "") -> str:
+    """카드 한 장의 그림 프롬프트. 장소·빛·시점(`variation`)을 장마다 다르게 붙여 같은 그림이 반복되지 않게 한다.
+    표지는 제목 자리를 비운 넓은 장면. `previous`(다시 만들 때 이전 그림 설명)가 있으면 그것과 다르게."""
     slide = sb.card_slides[index]
     design = design_templates.get(sb.design_id)
-    scene = (slide.image_prompt or "").strip() or f"{slide.lead_headline.replace('*', '')}의 분위기를 상징하는 차분한 장면"
     style = design.style_prompt.strip() or DEFAULT_STYLE
-    return f"Scene: {scene}\nStyle: {style}\n{SAFETY_RULE}"
+    if variation is None:
+        variation = image_variety.Picker().next(view=COVER_VIEW if slide.slide_type == "cover" else None)
+    extra = COVER_SPACE if slide.slide_type == "cover" else ""
+    return image_variety.compose(scene_of(sb, index), variation, style, SAFETY_RULE, previous=previous, extra=extra)
+
+
+COVER_VIEW = "wide establishing shot with lots of space"
+COVER_SPACE = "Leave a calm, uncluttered area in the lower third for the title."
 
 
 def _gemini_key() -> str:
@@ -141,28 +224,84 @@ def _gemini_key() -> str:
     return decrypt_api_key(setting["encrypted_api_key"])
 
 
-# 단가(장당 1K 기준)와 같은 해상도로 요청한다. 해상도를 안 정하면 모델 기본값을 따라 비용 가정이 어긋날 수 있다.
+# 단가(장당 1K 기준)와 같은 해상도로 요청한다. 설정에서 1K / 2K 선택 가능.
 IMAGE_SIZE = "1K"
+_UNSET = object()
 
 
-def _generate_gemini(model_id: str, prompt: str, aspect: str) -> Tuple[bytes, str, Dict[str, Any]]:
+def current_image_size() -> str:
+    val = (repo.get_app_settings().get("image_resolution") or IMAGE_SIZE).strip().upper()
+    return val if val in ("1K", "2K") else IMAGE_SIZE
+
+
+def current_style_ref_path() -> Optional[str]:
+    rel = (repo.get_app_settings().get("image_style_ref_path") or "").strip()
+    if not rel:
+        return None
+    path = str(storage.abs_path(rel))
+    return path if os.path.exists(path) else None
+
+
+def _ref_part(ref_image_path: Optional[str]):
+    if not ref_image_path or not os.path.exists(ref_image_path):
+        return None
+    from google.genai import types
+
+    im = ImageOps.exif_transpose(Image.open(ref_image_path)).convert("RGB")
+    im.thumbnail((1024, 1024), Image.LANCZOS)
+    buf = io.BytesIO()
+    im.save(buf, format="JPEG", quality=85)
+    return types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg")
+
+
+def _generate_gemini(
+    model_id: str,
+    prompt: str,
+    aspect: str,
+    *,
+    image_size: Optional[str] = None,
+    ref_image_path: Any = _UNSET,
+) -> Tuple[bytes, str, Dict[str, Any]]:
     from google import genai
     from google.genai import types
 
     client = genai.Client(api_key=_gemini_key())
+    target_size = image_size or current_image_size()
+    resolved_ref = current_style_ref_path() if ref_image_path is _UNSET else ref_image_path
+    ref_part = None
+    try:
+        ref_part = _ref_part(resolved_ref)
+    except Exception:  # noqa: BLE001 — 참조 이미지 로딩 실패 시 텍스트만으로 생성
+        ref_part = None
 
-    def call(size):
+    def call(size, with_ref: bool):
         cfg = types.ImageConfig(aspect_ratio=aspect, **({"image_size": size} if size else {}))
+        contents: Any = prompt
+        if with_ref and ref_part is not None:
+            contents = [
+                ref_part,
+                "ONLY borrow the color temperature and lighting mood from the reference image. "
+                "Use a COMPLETELY DIFFERENT subject, setting, props, and camera angle as described below:\n" + prompt,
+            ]
         return client.models.generate_content(
-            model=model_id, contents=prompt,
+            model=model_id, contents=contents,
             config=types.GenerateContentConfig(response_modalities=["IMAGE"], image_config=cfg))
 
     try:
-        response = call(IMAGE_SIZE)
-    except Exception as exc:  # noqa: BLE001 — 해상도 옵션을 모르는 모델이면 옵션만 빼고 한 번 더(모델은 바꾸지 않는다)
+        response = call(target_size, True)
+    except Exception as exc:  # noqa: BLE001
         text = str(exc).lower()
-        if "image_size" in text or "imagesize" in text or ("invalid" in text and "size" in text):
-            response = call(None)
+        if ref_part is not None and ("image" in text or "part" in text or "multimodal" in text or "unsupported" in text):
+            try:
+                response = call(target_size, False)
+            except Exception as exc2:  # noqa: BLE001
+                t2 = str(exc2).lower()
+                if "image_size" in t2 or "imagesize" in t2 or ("invalid" in t2 and "size" in t2):
+                    response = call(None, False)
+                else:
+                    raise
+        elif "image_size" in text or "imagesize" in text or ("invalid" in text and "size" in text):
+            response = call(None, True)
         else:
             raise
     usage = getattr(response, "usage_metadata", None)
@@ -173,6 +312,13 @@ def _generate_gemini(model_id: str, prompt: str, aspect: str) -> Tuple[bytes, st
             mime = part.inline_data.mime_type or "image/png"
             return part.inline_data.data, (".jpg" if "jpeg" in mime else ".png"), info
     raise RuntimeError("응답에 이미지가 없습니다(안전 필터 또는 프롬프트 문제).")
+
+
+def test_generate_sample(model_id: str, image_size: Optional[str] = None) -> Tuple[bytes, str, Dict[str, Any]]:
+    """설정 화면 시범 테스트용 1장 생성(장소·빛·시점은 매번 다르게)."""
+    prompt = image_variety.compose("A calm everyday scene that feels safe and hopeful", image_variety.Picker().next(),
+                                   DEFAULT_STYLE, SAFETY_RULE)
+    return _generate_gemini(model_id, prompt, "4:5", image_size=image_size, ref_image_path=current_style_ref_path())
 
 
 def _next_g(sb: EditableStoryboard) -> int:
@@ -186,6 +332,7 @@ def generate_missing(
     generate: Optional[GenerateFn] = None,
     progress: Optional[Callable[[str], None]] = None,
     only: Optional[List[int]] = None,
+    rng: Optional[random.Random] = None,
 ) -> Dict[str, Any]:
     """AI로 만들 카드의 이미지를 만들어 배치합니다. 반환: {"made": n, "failed": [(번호, 오류)], "estimate": …}.
 
@@ -203,27 +350,49 @@ def generate_missing(
             raise RuntimeError(f"이미지 생성은 현재 Google(Gemini) 모델만 지원합니다(지정된 모델: {model['vendor']}).")
         generate = _generate_gemini
     os.makedirs(os.path.join(out_dir, "ai"), exist_ok=True)
+    # 이 카드 묶음에 이미 있는 AI 그림의 장소·빛·시점은 피하고, 이번에 만드는 장끼리도 겹치지 않게 고른다.
+    picker = image_variety.Picker(rng=rng, avoid=[a.description for a in sb.assets if a.source == "ai"] + recent_ai_prompts())
     for n, index in enumerate(est["targets"], 1):
         if progress:
             progress(f"AI 이미지 만드는 중… ({n}/{len(est['targets'])})")
-        prompt = build_prompt(sb, index)
+        slide = sb.card_slides[index]
+        cur = _asset(sb, slide.asset_id)
+        previous = cur.description if (cur is not None and cur.source == "ai") else ""
+        variation = picker.next(view=COVER_VIEW if slide.slide_type == "cover" else None)
+        prompt = build_prompt(sb, index, variation, previous=previous)
+        call = generate
+        if previous and generate is _generate_gemini:
+            # 다시 만들 때는 스타일 기준 이미지를 붙이지 않는다 — 참조 그림이 구도·소재까지 끌어당겨 비슷해지는 것을 막는다.
+            call = functools.partial(_generate_gemini, ref_image_path=None)
         try:
-            data, ext, usage = generate(model["model_id"], prompt, est["aspect"])
+            data, ext, usage = call(model["model_id"], prompt, est["aspect"])
         except Exception as exc:  # noqa: BLE001 — 한 장 실패가 전체를 막지 않게(인증 오류는 아래에서 멈춤)
             result["failed"].append((index + 1, f"{type(exc).__name__}: {str(exc)[:120]}"))
             if any(w in str(exc).lower() for w in ("api key", "api_key", "permission", "unauthorized", "403", "401")):
                 break
             continue
         asset_id = f"G{_next_g(sb)}"
-        path = os.path.join(out_dir, "ai", f"{asset_id}{ext}")
-        with open(path, "wb") as f:
-            f.write(data)
+        # 만든 그림은 이미지 보관함 한 곳에만 원본 그대로 둔다(카드 폴더에 한 벌 더 두지 않음 — 지울 때는 보관함이
+        # 이 카드가 쓰는지 확인한다). 보관함에 못 넣으면 예전처럼 카드 폴더에 둔다.
+        try:
+            rel = storage.save_upload(
+                data, f"AI_card_{asset_id}{ext}", source="ai", category="카드뉴스", tags=["카드뉴스", "AI"],
+                prompt=image_variety.summary(scene_of(sb, index), variation)[:240], model_id=model["model_id"],
+                cost_usd=est["per_image"],
+                keep_original=True,
+            )
+            path = str(storage.abs_path(rel))
+        except Exception:  # noqa: BLE001 — 보관함 적재 실패가 카드 생성을 막지 않게
+            path = os.path.join(out_dir, "ai", f"{asset_id}{ext}")
+            with open(path, "wb") as f:
+                f.write(data)
         sb.assets.append(MediaAsset(id=asset_id, kind="image", source="ai", path=path, original_name=f"AI_{asset_id}{ext}",
-                                    description=prompt.splitlines()[0][:120]))
+                                    description=image_variety.summary(scene_of(sb, index), variation)))
         sb.card_slides[index].asset_id = asset_id
         if only is not None:   # 카드에서 직접 'AI로 다시 만들기'를 고른 칸은 자동 배치·다른 AI 실행이 건드리지 않게 한다
             sb.card_slides[index].asset_locked = True
         repo.log_usage("image", vendor=model["vendor"], model=model["model_id"], image_count=1,
-                       est_input_tokens=int(usage.get("in", 0)), est_output_tokens=int(usage.get("out", 0)), note="card-image")
+                       est_input_tokens=int(usage.get("in", 0)), est_output_tokens=int(usage.get("out", 0)), note="card-image",
+                       image_size=est.get("size", "1K"))
         result["made"] += 1
     return result

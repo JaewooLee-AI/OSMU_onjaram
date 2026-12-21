@@ -113,10 +113,10 @@ def test_library_view_builds_filters_and_acts(posts):
         return out
 
     buttons = collect(root, ft.TextButton)
-    assert any("🃏 카드·쇼츠" == b.content for b in buttons)
-    next(b for b in buttons if b.content == "✍️ 워크벤치").on_click(None)
+    assert any("카드·쇼츠" == b.content for b in buttons)
+    next(b for b in buttons if b.content == "워크벤치").on_click(None)
     assert opened == ["work"] and state.pending_workbench_campaign_id in posts.values()
-    assert any("🔗 네이버 글" == b.content for b in buttons)                          # 게시한 글에만
+    assert any("네이버 글" == b.content for b in buttons)                          # 게시한 글에만
     assert len(collect(root, ft.PopupMenuButton)) == 3
 
 
@@ -137,7 +137,7 @@ def test_naver_links_use_direct_url_buttons_not_launch_handlers(posts):
         return out
 
     lib = library_view.build(page, AppState())
-    link = next(b for b in collect(lib, ft.TextButton) if b.content == "🔗 네이버 글")
+    link = next(b for b in collect(lib, ft.TextButton) if b.content == "네이버 글")
     assert link.url == "https://blog.naver.com/x/9" and link.on_click is None
     board = dashboard_view.build(page, AppState())
     cards = [c for c in collect(board, ft.Container) if getattr(c, "url", None) == "https://blog.naver.com/x/9"]

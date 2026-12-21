@@ -47,17 +47,22 @@ class AppState:
     before_leave: Optional[Callable[[Callable[[], None]], None]] = None
     # 화면을 다시 그려도 남아 있어야 하는 완료 안내 {글 id: 문구} — 한 번 보여 준 뒤 지운다.
     notices: dict = None
+    # 워크벤치 '내가 쓴 메모·설정'을 펼쳐 둔 글 {글 id: True} — 저장·다시 그리기 뒤에도 펼친 채로 두려고.
+    memo_open: dict = None
 
     def __post_init__(self):
         if self.notices is None:
             self.notices = {}
+        if self.memo_open is None:
+            self.memo_open = {}
     font_scale: float = DEFAULT_FONT_SCALE
     request_rerender: Optional[Callable[[], None]] = None
     navigate_to_workbench: Optional[Callable[[], None]] = None
     # 🃏 카드·쇼츠 화면: 열 글 id를 넣고 navigate_to_studio()를 부르면 그 글로 열린다
     studio_campaign_id: Optional[str] = None
     navigate_to_studio: Optional[Callable[[], None]] = None
-    navigate_to_library: Optional[Callable[[], None]] = None   # 📚 보관함으로
+    navigate_to_library: Optional[Callable[[], None]] = None   # 보관함으로
+    navigate_to_settings: Optional[Callable[[], None]] = None  # 설정으로
     editing_brand_kit_id: Optional[int] = None
     # (뉴스 큐레이션은 M0에서 뺐음 — 다시 넣을 때 쓸 자리) 그 화면에서 고른 킷.
     news_brand_kit_id: Optional[int] = None

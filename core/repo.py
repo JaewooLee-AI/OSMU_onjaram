@@ -11,11 +11,12 @@ import contextvars
 import uuid
 from contextlib import contextmanager
 from datetime import datetime
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from core.db import (
     _APP_SETTINGS_COLUMNS,
     _COMPANY_COLUMNS,
+    ASSETS_DIR,
     DEFAULT_KIT_NAME,
     dumps,
     get_conn,
@@ -64,7 +65,9 @@ BRAND_KIT_FIELDS = (
 # 킷을 복제할 때 옮기는 값 — 이름만 빼고 전부.
 _KIT_COPY_FIELDS = tuple(f for f in BRAND_KIT_FIELDS if f != "name")
 COMPANY_FIELDS = _COMPANY_COLUMNS + ("phone", "email", "address")
-APP_SETTINGS_FIELDS = _APP_SETTINGS_COLUMNS + ("naver_keywords_enabled", "show_legacy_designs")
+APP_SETTINGS_FIELDS = _APP_SETTINGS_COLUMNS + (
+    "naver_keywords_enabled", "show_legacy_designs", "image_resolution", "image_style_ref_path",
+)
 
 
 def _decode(row, json_cols: Dict[str, Any], bool_cols) -> Optional[Dict[str, Any]]:
@@ -314,6 +317,21 @@ def resolve_slot_model(slot: str) -> Optional[Dict[str, Any]]:
 # 공식 가격 페이지(Gemini 이미지 모델 각주): 1K 이미지 한 장의 출력은 1,120토큰. 앱은 이미지를 1K로 요청하므로(cards/images.py
 # IMAGE_SIZE) 응답의 전체 출력 토큰에서 이만큼을 빼면 '글자·추론 출력' 토큰이 남는다.
 IMAGE_1K_OUTPUT_TOKENS = 1120
+# 2K 이미지 한 장의 출력 토큰(같은 가격표 각주: 2048x2048px = 1,680토큰). 모델에 따라 1K와 같게 세는 경우도 있어 근사값.
+IMAGE_OUTPUT_TOKENS = {"1K": IMAGE_1K_OUTPUT_TOKENS, "2K": 1680}
+IMAGE_SIZES = ("1K", "2K")
+
+
+def image_unit_price(entry: Optional[Dict[str, Any]], size: str = "1K") -> Optional[float]:
+    """해상도별 이미지 1장 단가. 1K는 `per_image`, 2K는 모델 옵션 `per_image_2k`(공식 가격표에서 읽은 값).
+    2K 단가를 모르면 None — 1K 단가로 대신 계산하면 실제보다 적게 보이므로 쓰지 않는다('단가 미등록')."""
+    if not entry:
+        return None
+    if (size or "1K").upper() == "2K":
+        v = (entry.get("options") or {}).get("per_image_2k")
+        return float(v) if v is not None else None
+    v = entry.get("per_image")
+    return float(v) if v is not None else None
 
 
 def media_cost_usd(vendor: Optional[str], model: Optional[str], image_count: int = 0,
@@ -977,16 +995,42 @@ def campaign_brand_kit_names() -> List[str]:
 
 # --- assets -----------------------------------------------------------------
 
-def register_asset(rel_path: str, filename: str, sha256: str, width: int, height: int, byte_size: int) -> str:
+_ASSET_JSON_COLS = {"tags": []}
+_ASSET_BOOL_COLS = ("is_favorite", "is_style_ref", "is_hidden")
+_VIDEO_SUFFIX_SQL = (
+    "lower(rel_path) not like '%.mp4' and lower(rel_path) not like '%.mov' "
+    "and lower(rel_path) not like '%.webm' and lower(rel_path) not like '%.m4v'"
+)
+
+
+def _decode_asset(row) -> Optional[Dict[str, Any]]:
+    return _decode(row, _ASSET_JSON_COLS, _ASSET_BOOL_COLS)
+
+
+def register_asset(
+    rel_path: str, filename: str, sha256: str, width: int, height: int, byte_size: int,
+    *, source: str = "user", category: str = "", tags: Optional[List[str]] = None,
+    is_favorite: bool = False, prompt: Optional[str] = None,
+    model_id: Optional[str] = None, cost_usd: Optional[float] = None,
+) -> str:
     asset_id = uuid.uuid4().hex
+    clean_tags = list(dict.fromkeys(str(t).strip() for t in (tags or []) if str(t).strip()))
+    src = source if source in ("user", "ai") else "user"
     with get_conn() as conn:
         conn.execute(
             """
-            insert into assets (id, rel_path, filename, sha256, width, height, byte_size)
-            values (?, ?, ?, ?, ?, ?, ?)
+            insert into assets (
+                id, rel_path, filename, sha256, width, height, byte_size,
+                source, category, tags, is_favorite, prompt, model_id, cost_usd
+            )
+            values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             on conflict(rel_path) do nothing
             """,
-            (asset_id, rel_path, filename, sha256, width, height, byte_size),
+            (
+                asset_id, rel_path, filename, sha256, width, height, byte_size,
+                src, (category or "").strip(), dumps(clean_tags), 1 if is_favorite else 0,
+                prompt, model_id, cost_usd,
+            ),
         )
     return asset_id
 
@@ -996,20 +1040,185 @@ def list_assets(limit: int = 200) -> List[Dict[str, Any]]:
         rows = conn.execute(
             "select * from assets order by created_at desc limit ?", (limit,)
         ).fetchall()
+    return [_decode_asset(r) for r in rows]
+
+
+def search_assets(
+    query: str = "",
+    source: str = "",
+    category: str = "",
+    favorite_only: bool = False,
+    kind: str = "image",
+    limit: int = 120,
+    offset: int = 0,
+    hidden: bool = False,
+) -> Tuple[List[Dict[str, Any]], int]:
+    """보관함 검색. 숨긴 이미지는 빼고(`hidden=True`면 숨긴 이미지만) 돌려준다 — 자동 배치·고르기 창에도 안 나온다."""
+    clauses: List[str] = ["coalesce(is_hidden, 0) = ?"]
+    params: List[Any] = [1 if hidden else 0]
+    if kind == "image":
+        clauses.append(f"({_VIDEO_SUFFIX_SQL})")
+    elif kind == "video":
+        clauses.append(f"not ({_VIDEO_SUFFIX_SQL})")
+    if source in ("user", "ai"):
+        clauses.append("source = ?")
+        params.append(source)
+    if (category or "").strip():
+        clauses.append("category = ?")
+        params.append(category.strip())
+    if favorite_only:
+        clauses.append("is_favorite = 1")
+    q = (query or "").strip().lower()
+    if q:
+        clauses.append("(lower(coalesce(filename,'')) like ? or lower(coalesce(tags,'')) like ? or lower(coalesce(prompt,'')) like ? or lower(coalesce(category,'')) like ?)")
+        like = f"%{q}%"
+        params.extend([like, like, like, like])
+    where = ("where " + " and ".join(clauses)) if clauses else ""
+    with get_conn() as conn:
+        total = conn.execute(f"select count(*) from assets {where}", params).fetchone()[0]
+        rows = conn.execute(
+            f"select * from assets {where} order by is_style_ref desc, is_favorite desc, created_at desc, rowid desc limit ? offset ?",
+            (*params, limit, offset),
+        ).fetchall()
+    return [_decode_asset(r) for r in rows], int(total)
+
+
+def update_asset(asset_id: str, **fields) -> None:
+    allowed = ("filename", "category", "tags", "is_favorite", "is_hidden")
+    unknown = set(fields) - set(allowed)
+    if unknown:
+        raise KeyError(f"assets에 없는 항목: {sorted(unknown)}")
+    if not fields:
+        return
+    clean = dict(fields)
+    if "tags" in clean:
+        clean["tags"] = list(dict.fromkeys(str(t).strip() for t in (clean["tags"] or []) if str(t).strip()))
+    if "category" in clean:
+        clean["category"] = (clean["category"] or "").strip()
+    encoded = _encode(clean, _ASSET_JSON_COLS, _ASSET_BOOL_COLS)
+    assignments = ", ".join(f"{k} = ?" for k in encoded)
+    with get_conn() as conn:
+        conn.execute(f"update assets set {assignments} where id = ?", (*encoded.values(), asset_id))
+
+
+def set_style_ref_asset(asset_id: Optional[str]) -> Optional[str]:
+    rel_path: Optional[str] = None
+    with get_conn() as conn:
+        conn.execute("update assets set is_style_ref = 0 where is_style_ref != 0")
+        if asset_id:
+            row = conn.execute("select rel_path from assets where id = ?", (asset_id,)).fetchone()
+            if row:
+                rel_path = row["rel_path"]
+                conn.execute("update assets set is_style_ref = 1 where id = ?", (asset_id,))
+    save_app_settings(image_style_ref_path=rel_path)
+    return rel_path
+
+
+def get_style_ref_asset() -> Optional[Dict[str, Any]]:
+    with get_conn() as conn:
+        row = conn.execute("select * from assets where is_style_ref = 1 limit 1").fetchone()
+    if row:
+        return _decode_asset(row)
+    rel = (get_app_settings().get("image_style_ref_path") or "").strip()
+    return find_asset_by_rel_path(rel) if rel else None
+
+
+def hide_asset(asset_id: str, hidden: bool = True) -> None:
+    """보관함 목록·고르기 창에서 숨기거나 다시 보이게 한다(파일과 그 그림을 쓰는 글은 그대로).
+    스타일 기준 그림을 숨기면 기준 지정도 푼다 — 안 보이는 그림이 몰래 모든 생성에 붙지 않게."""
+    update_asset(asset_id, is_hidden=hidden)
+    if hidden:
+        with get_conn() as conn:
+            row = conn.execute("select is_style_ref from assets where id = ?", (asset_id,)).fetchone()
+        if row and row["is_style_ref"]:
+            set_style_ref_asset(None)
+
+
+def increment_asset_usage(rel_path: str) -> None:
+    if not rel_path:
+        return
+    with get_conn() as conn:
+        conn.execute("update assets set used_count = coalesce(used_count, 0) + 1 where rel_path = ?", (rel_path,))
+
+
+# 그림 파일을 가리킬 수 있는 글 칸: 블로그 사진·카드 전용 사진 목록, 본문의 [IMAGE: …], 카드 기획(보관함에서 바로
+# 배치한 그림·AI 이미지의 절대 경로), 쇼츠 대본(장면별 미디어).
+_ASSET_REF_COLS = ("storage_file_paths", "card_photo_paths", "content", "card_storyboard", "shorts_script")
+
+
+def _asset_users(conn, rel_path: str) -> List[Dict[str, Any]]:
+    if not rel_path:
+        return []
+    # 카드 기획은 경로를 JSON 문자열로 담아 윈도 경로의 역슬래시가 두 겹으로 저장되므로 파일 이름(내용 해시라 겹치지 않음)으로도 찾는다.
+    needles = list(dict.fromkeys([rel_path, rel_path.replace("\\", "/").rsplit("/", 1)[-1]]))
+    where = " or ".join(f"coalesce({c},'') like ?" for c in _ASSET_REF_COLS for _ in needles)
+    params = [f"%{n}%" for _ in _ASSET_REF_COLS for n in needles]
+    rows = conn.execute(f"select id, title, memo, archived from campaigns where {where}", params).fetchall()
     return [dict(r) for r in rows]
+
+
+def asset_users(rel_path: str) -> List[Dict[str, Any]]:
+    """이 그림 파일을 쓰고 있는 글(id·title·memo·archived). 보관함에서 지우기 전에 보여 주고, 파일을 남길지 정한다."""
+    with get_conn() as conn:
+        return _asset_users(conn, rel_path)
+
+
+def delete_asset(asset_id: str, remove_file: bool = True) -> bool:
+    with get_conn() as conn:
+        row = conn.execute("select * from assets where id = ?", (asset_id,)).fetchone()
+        if not row:
+            return False
+        rel_path = row["rel_path"]
+        was_ref = bool(row["is_style_ref"])
+        in_use = bool(_asset_users(conn, rel_path))
+        conn.execute("delete from assets where id = ?", (asset_id,))
+    cur_ref = get_app_settings().get("image_style_ref_path")
+    if was_ref or cur_ref == rel_path:
+        save_app_settings(image_style_ref_path=None)
+    if remove_file and not in_use:
+        try:
+            (ASSETS_DIR / rel_path).unlink(missing_ok=True)
+        except OSError:
+            pass
+    return True
+
+
+def vault_stats() -> Dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute(
+            f"""
+            select
+                sum(case when v then 1 else 0 end) as total,
+                sum(case when v and source = 'user' then 1 else 0 end) as user_count,
+                sum(case when v and source = 'ai' then 1 else 0 end) as ai_count,
+                sum(case when v and is_favorite = 1 then 1 else 0 end) as favorite_count,
+                coalesce(sum(case when source = 'ai' then cost_usd else 0 end), 0.0) as total_ai_cost_usd,
+                sum(case when v then 0 else 1 end) as hidden_count
+            from (select *, coalesce(is_hidden, 0) = 0 as v from assets)
+            where {_VIDEO_SUFFIX_SQL}
+            """
+        ).fetchone()
+    return {
+        "total": int((row["total"] if row else 0) or 0),
+        "user_count": int((row["user_count"] if row else 0) or 0),
+        "ai_count": int((row["ai_count"] if row else 0) or 0),
+        "favorite_count": int((row["favorite_count"] if row else 0) or 0),
+        "total_ai_cost_usd": float((row["total_ai_cost_usd"] if row else 0.0) or 0.0),
+        "hidden_count": int((row["hidden_count"] if row else 0) or 0),
+    }
 
 
 def find_asset_by_rel_path(rel_path: str) -> Optional[Dict[str, Any]]:
     # rel_path is UNIQUE (core/db.py), so this is an index lookup.
     with get_conn() as conn:
         row = conn.execute("select * from assets where rel_path = ?", (rel_path,)).fetchone()
-    return dict(row) if row else None
+    return _decode_asset(row)
 
 
 def find_asset_by_sha256(sha256: str) -> Optional[Dict[str, Any]]:
     with get_conn() as conn:
         row = conn.execute("select * from assets where sha256 = ? limit 1", (sha256,)).fetchone()
-    return dict(row) if row else None
+    return _decode_asset(row)
 
 
 # --- vision cache -----------------------------------------------------------
@@ -1283,18 +1492,21 @@ def log_usage(
     cached_input_tokens: int = 0,
     campaign_id: Optional[str] = None,
     seconds: float = 0.0,
+    image_size: str = "1K",
 ) -> None:
     campaign_id = campaign_id or current_usage_campaign()
     with get_conn() as conn:
         price = _price_row(conn, vendor, model)
         cost = compute_cost_usd(price, est_input_tokens, est_output_tokens, cached_input_tokens)
         entry = find_model(vendor, model) if (kind == "image" and image_count and vendor and model) else None
-        if entry and entry.get("per_image") is not None:
+        unit = image_unit_price(entry, image_size)
+        if entry and unit is not None:
             # 공식 가격표가 '입력은 100만 토큰당, 이미지 출력은 장당, 글자·추론 출력은 100만 토큰당'인 모델:
             # 이미지 토큰은 장당 단가에 들어 있으므로 세지 않고(이중 계산 방지), 그 위의 글자·추론 출력 토큰만 출력 단가로 센다.
-            text_out = max(0, int(est_output_tokens or 0) - IMAGE_1K_OUTPUT_TOKENS * int(image_count))
+            per_img_tokens = IMAGE_OUTPUT_TOKENS.get((image_size or "1K").upper(), IMAGE_1K_OUTPUT_TOKENS)
+            text_out = max(0, int(est_output_tokens or 0) - per_img_tokens * int(image_count))
             tokens = compute_cost_usd(price, est_input_tokens, text_out, cached_input_tokens) if price else 0.0
-            cost = (tokens or 0.0) + image_count * entry["per_image"]
+            cost = (tokens or 0.0) + image_count * unit
         elif cost is None and kind in MEDIA_COST_KINDS:
             cost = media_cost_usd(vendor, model, image_count, seconds)
         # 절감 토큰은 '안 보낸 입력'이라 입력 단가로 셉니다.

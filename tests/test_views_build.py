@@ -497,7 +497,7 @@ def test_studio_view_flow_make_edit_apply_and_script(populated, tmp_path, monkey
 
     count_dd = next(x for x in _collect(root, ft.Dropdown) if x.label == "카드 장수")
     assert [o.key for o in count_dd.options][0] == "1" and len(count_dd.options) > 3
-    find(root, "🃏 카드 만들기")[0].on_click(None)
+    find(root, "카드 만들기")[0].on_click(None)
     c = repo.get_campaign(cid)
     assert c["card_storyboard"] and c["card_export_dir"] and os.path.exists(os.path.join(c["card_export_dir"], "slide_01.png"))
     # 다듬기: 제목을 고치고 [적용] → 저장·다시 그리기
@@ -572,7 +572,7 @@ def test_studio_card_count_one_makes_a_single_card(populated, tmp_path, monkeypa
     root = studio_view.build(page, state)
     count_dd = next(x for x in _collect(root, ft.Dropdown) if x.label == "카드 장수")
     count_dd.value = "1"
-    next(b for b in _collect(root, ft.FilledButton) if getattr(b, "content", None) == "🃏 카드 만들기").on_click(None)
+    next(b for b in _collect(root, ft.FilledButton) if getattr(b, "content", None) == "카드 만들기").on_click(None)
     sb = repo.get_campaign(cid)["card_storyboard"]
     assert len(sb["card_slides"]) == 1 and sb["card_slides"][0]["slide_type"] == "single"
 
@@ -669,7 +669,7 @@ def test_published_posts_keep_their_card_work_and_stay_reachable(populated, tmp_
 
     board = dashboard_view.build(page, AppState())
     buttons = [getattr(b, "content", None) for b in _collect(board, ft.TextButton)]
-    assert "🃏 카드·쇼츠" in buttons and "✍️ 작업 열기" in buttons
+    assert "카드·쇼츠" in buttons and "작업 열기" in buttons
 
 
 def test_dashboard_blog_panel_builds_with_and_without_feed(populated):
@@ -681,3 +681,34 @@ def test_dashboard_blog_panel_builds_with_and_without_feed(populated):
         {"title": "[출강 후기] 청년 특강", "category": "외부 강의", "date": "2026-10-25", "link": "https://blog.naver.com/onjaram/1", "tags": ["온자람"], "summary": ""},
         {"title": "2025 바우처 모집 안내", "category": "온자람 소식", "date": "2025-01-31", "link": "https://blog.naver.com/onjaram/2", "tags": [], "summary": ""}]})
     assert _walk(blog_panel.build(page, 1.0, AppState(), lambda live: None)) > 15          # 가져온 뒤
+
+
+def test_workbench_memo_panel_shows_memo_and_remembers_open_state():
+    """글을 다 쓴 뒤 메모·설정 칸: 메모 앞부분을 보여 주고, 펼친 상태를 글마다 기억하고, 처음 안내는 한 번 펼치면 사라진다."""
+    import flet as ft
+
+    from core import repo
+    from core.brand_seed import seed_if_empty
+    from flet_app.state import AppState
+    from flet_app.views import workbench_view as wv
+
+    seed_if_empty()
+    cid = repo.insert_campaign("manual", memo="봄 집단상담 프로그램 안내\n둘째 줄")["id"]
+    repo.update_campaign(cid, post_type="notice", storage_file_paths=["202612/a.jpg"])
+    c = repo.get_campaign(cid)
+    text = wv.memo_summary(c)
+    assert "봄 집단상담 프로그램 안내 둘째 줄" in text and "사진 1장" in text
+
+    state = AppState()
+    panel = wv._memo_panel(c, ft.Text("본문"), 1.0, state)
+    header, hint, box = panel.content.controls
+    assert box.visible is False and hint.visible is True
+    btn = header.content.controls[-1]
+    assert "고쳐서 다시 만들기" in btn.content
+    panel.update = lambda: None
+    btn.on_click(None)
+    assert box.visible is True and state.memo_open[cid] is True and btn.content == "접기"
+    assert repo.get_app_state(wv.MEMO_HINT_KEY) is True
+    again = wv._memo_panel(c, ft.Text("본문"), 1.0, state)          # 저장 뒤 다시 그려도 펼친 채, 안내는 다시 안 나옴
+    _, hint2, box2 = again.content.controls
+    assert box2.visible is True and hint2.visible is False

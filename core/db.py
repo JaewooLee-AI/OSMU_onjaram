@@ -109,6 +109,8 @@ create table if not exists app_settings (
     naver_keywords_enabled    integer not null default 0,
     -- 카드 디자인 목록에 '(이전)' 디자인도 보일지(기본 꺼짐 — 온자람 디자인만). 이미 그 디자인으로 만든 글은 꺼져 있어도 그대로 그린다.
     show_legacy_designs       integer not null default 0,
+    image_resolution          text not null default '1K',
+    image_style_ref_path      text,
     updated_at                text not null default (datetime('now'))
 );
 
@@ -186,14 +188,24 @@ create index if not exists campaigns_source_url_idx on campaigns (source_url);
 -- written into the draft as `[IMAGE: rel_path]`, exactly like the Supabase
 -- storage path used to be — so photo_placement.py needed no changes.
 create table if not exists assets (
-    id          text primary key,
-    rel_path    text not null unique,
-    filename    text,
-    sha256      text,
-    width       integer,
-    height      integer,
-    byte_size   integer,
-    created_at  text not null default (datetime('now'))
+    id              text primary key,
+    rel_path        text not null unique,
+    filename        text,
+    sha256          text,
+    width           integer,
+    height          integer,
+    byte_size       integer,
+    source          text not null default 'user',
+    category        text not null default '',
+    tags            text not null default '[]',
+    is_favorite     integer not null default 0,
+    is_style_ref    integer not null default 0,
+    prompt          text,
+    model_id        text,
+    cost_usd        real,
+    used_count      integer not null default 0,
+    is_hidden       integer not null default 0,   -- 고르기 창·보관함 목록에서 숨김(파일·글은 그대로, 다시 보이기 가능)
+    created_at      text not null default (datetime('now'))
 );
 
 create index if not exists assets_sha256_idx on assets (sha256);
@@ -469,6 +481,20 @@ _ADDED_COLUMNS = {
     "app_settings": {
         "naver_keywords_enabled": "integer not null default 0",
         "show_legacy_designs": "integer not null default 0",
+        "image_resolution": "text not null default '1K'",
+        "image_style_ref_path": "text",
+    },
+    "assets": {
+        "source": "text not null default 'user'",
+        "category": "text not null default ''",
+        "tags": "text not null default '[]'",
+        "is_favorite": "integer not null default 0",
+        "is_style_ref": "integer not null default 0",
+        "prompt": "text",
+        "model_id": "text",
+        "cost_usd": "real",
+        "used_count": "integer not null default 0",
+        "is_hidden": "integer not null default 0",
     },
     "company_profile": {
         "phone": "text",
@@ -493,6 +519,7 @@ _ADDED_COLUMNS = {
 _ADDED_INDEXES = (
     "create index if not exists usage_log_campaign_idx on usage_log (campaign_id)",
     "create index if not exists usage_log_ts_idx on usage_log (ts)",
+    "create index if not exists assets_source_fav_idx on assets (source, is_favorite, created_at)",
 )
 
 # 예전 한 줄짜리 brand_kit에서 회사 공통 값과 앱 설정으로 옮겨 가는 컬럼.

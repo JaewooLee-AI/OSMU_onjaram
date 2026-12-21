@@ -17,7 +17,18 @@ from flet_app.components.collapsible import collapsible
 from flet_app.views import blog_panel
 from flet_app.dialogs import confirm_delete_campaign
 from flet_app.state import AppState
-from flet_app.theme import BRAND_COLORS, display_title, fs, stat_card, status_chip
+from flet_app.theme import (
+    BRAND_COLORS,
+    FONT_BOLD,
+    FONT_SEMIBOLD,
+    STATUS_STYLES,
+    SURFACE,
+    display_title,
+    fs,
+    page_header,
+    stat_card,
+    status_chip,
+)
 
 BOARD_COLUMNS = [
     ("awaiting_media", "소재 대기"),
@@ -40,30 +51,72 @@ def _column_statuses(status_key: str) -> tuple:
     return _COLUMN_STATUSES.get(status_key, (status_key,))
 
 
-def _setup_panel(scale: float) -> ft.Control:
+def _setup_panel(scale: float, state: AppState | None = None) -> ft.Control:
     """시작 점검: 필수 항목이 모두 준비되면 한 줄, 아니면 빠진 것과 해결 방법을 보여 준다(선택 항목은 접어 둔다)."""
     items = setup_check.items()
     missing = [i for i in items if i["required"] and not i["ok"]]
     optional = [i for i in items if not i["required"]]
     rows: list[ft.Control] = []
     for i in missing:
-        rows.append(ft.Text(f"❌ {i['label']} — {i['hint']}", size=fs(12, scale), color="#B3261E"))
-    head = ("⚠️ 먼저 준비할 것이 있습니다" if missing else "✅ 필수 준비 완료")
-    detail = [ft.Text(f"{'✅' if i['ok'] else '▫️'} {i['label']}" + ("" if i["ok"] else f" — {i['hint']}"),
-                      size=fs(11, scale), color=BRAND_COLORS["text_muted"]) for i in optional]
-    content = ft.Column([ft.Text(head, size=fs(12, scale), weight=ft.FontWeight.BOLD), *rows,
-                         *collapsible("선택 기능 상태 (없어도 글쓰기는 됩니다)", ft.Column(detail, spacing=4))], spacing=4)
-    return ft.Container(content=content, bgcolor="#FDECEA" if missing else "#EEF6EF", padding=10, border_radius=8)
+        rows.append(
+            ft.Row(
+                [
+                    ft.Icon(ft.Icons.CANCEL_OUTLINED, size=14, color="#B3261E"),
+                    ft.Text(f"{i['label']} — {i['hint']}", size=fs(12, scale), color="#B3261E", expand=True),
+                ],
+                spacing=6,
+                vertical_alignment=ft.CrossAxisAlignment.START,
+            )
+        )
+    head_icon = ft.Icons.WARNING_AMBER_ROUNDED if missing else ft.Icons.CHECK_CIRCLE_OUTLINE
+    head_color = "#9A5B13" if missing else "#1E6B38"
+    head = "먼저 준비할 것이 있습니다" if missing else "필수 준비 완료"
+    head_row: list[ft.Control] = [
+        ft.Icon(head_icon, size=16, color=head_color),
+        ft.Text(head, size=fs(13, scale), font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD, color=head_color, expand=True),
+    ]
+    if missing and state and state.navigate_to_settings:
+        head_row.append(
+            ft.OutlinedButton(
+                "설정으로 이동",
+                icon=ft.Icons.SETTINGS_OUTLINED,
+                on_click=lambda e: state.navigate_to_settings(),
+            )
+        )
+    detail = [
+        ft.Text(
+            f"{'준비됨' if i['ok'] else '미설정'} · {i['label']}" + ("" if i["ok"] else f" — {i['hint']}"),
+            size=fs(11, scale),
+            color=BRAND_COLORS["text_muted"],
+        )
+        for i in optional
+    ]
+    content = ft.Column(
+        [
+            ft.Row(head_row, spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            *rows,
+            *collapsible("선택 기능 상태 (없어도 글쓰기는 됩니다)", ft.Column(detail, spacing=4)),
+        ],
+        spacing=6,
+    )
+    return ft.Container(
+        content=content,
+        bgcolor="#FDECEA" if missing else "#EEF6EF",
+        border=ft.Border.all(1, "#F3C1BC" if missing else "#C5DFCD"),
+        padding=12,
+        border_radius=12,
+    )
 
 
 def _job_card(job: dict, scale: float, on_open, on_work=None, on_studio=None) -> ft.Control:
-    icon = "📰" if job.get("source_type") == "news" else "✍️"
+    is_news = job.get("source_type") == "news"
     title = display_title(job, 60)
     photos = len(job.get("storage_file_paths") or [])
     published = job.get("status") == "published"
-    meta = f"{job.get('created_at', '')} · 사진 {photos}장"
-    hint = ("🔗 누르면 네이버 글이 열립니다" if job.get("published_url") else "🔗 글 주소 없음 — 누르면 워크벤치") \
-        if published else "누르면 워크벤치에서 열립니다"
+    meta = f"{(job.get('created_at', '') or '')[:10]} · 사진 {photos}장"
+    hint = (
+        "누르면 네이버 글이 열립니다" if job.get("published_url") else "글 주소 없음 — 누르면 워크벤치"
+    ) if published else "누르면 워크벤치에서 열립니다"
 
     async def on_click(e: ft.Event, job=job) -> None:
         await on_open(job)
@@ -74,22 +127,55 @@ def _job_card(job: dict, scale: float, on_open, on_work=None, on_studio=None) ->
     # 게시 완료 글은 카드를 누르면 네이버 글이 열리므로, 작업(글·카드뉴스·쇼츠)을 다시 여는 길을 따로 둔다.
     links = []
     if on_work and on_studio:
-        links = [ft.Row([
-            ft.TextButton("✍️ 작업 열기", on_click=lambda e, j=job: on_work(j), style=ft.ButtonStyle(padding=ft.Padding(4, 0, 4, 0))),
-            ft.TextButton("🃏 카드·쇼츠", on_click=lambda e, j=job: on_studio(j), style=ft.ButtonStyle(padding=ft.Padding(4, 0, 4, 0))),
-        ], spacing=0, wrap=True)]   # 창이 좁으면 두 줄로(오른쪽이 잘리지 않게)
+        links = [
+            ft.Row(
+                [
+                    ft.TextButton("작업 열기", icon=ft.Icons.EDIT_OUTLINED, on_click=lambda e, j=job: on_work(j),
+                                  style=ft.ButtonStyle(padding=ft.Padding(4, 0, 4, 0))),
+                    ft.TextButton("카드·쇼츠", icon=ft.Icons.COLLECTIONS_OUTLINED, on_click=lambda e, j=job: on_studio(j),
+                                  style=ft.ButtonStyle(padding=ft.Padding(4, 0, 4, 0))),
+                ],
+                spacing=2,
+                wrap=True,
+            )
+        ]
 
     return ft.Container(
-        content=ft.Column([
-            ft.Text(f"{icon} {title}", size=fs(12, scale), weight=ft.FontWeight.BOLD, max_lines=2,
-                    overflow=ft.TextOverflow.ELLIPSIS, color=BRAND_COLORS["primary"]),
-            ft.Text(meta, size=fs(10, scale), color=BRAND_COLORS["text_muted"]),
-            status_chip(job["status"], scale),
-            *links,
-        ], spacing=4),
-        bgcolor=ft.Colors.WHITE, border_radius=8, padding=10,
-        border=ft.Border.all(1, "#14000000"),
-        ink=True, tooltip=hint,
+        content=ft.Column(
+            [
+                ft.Row(
+                    [
+                        ft.Icon(
+                            ft.Icons.NEWSPAPER_OUTLINED if is_news else ft.Icons.EDIT_NOTE_OUTLINED,
+                            size=15,
+                            color=BRAND_COLORS["primary"],
+                        ),
+                        ft.Text(
+                            title,
+                            size=fs(12, scale),
+                            font_family=FONT_SEMIBOLD,
+                            weight=ft.FontWeight.BOLD,
+                            max_lines=2,
+                            overflow=ft.TextOverflow.ELLIPSIS,
+                            color=BRAND_COLORS["text"],
+                            expand=True,
+                        ),
+                    ],
+                    spacing=5,
+                    vertical_alignment=ft.CrossAxisAlignment.START,
+                ),
+                ft.Text(meta, size=fs(10, scale), color=BRAND_COLORS["text_muted"]),
+                status_chip(job["status"], scale),
+                *links,
+            ],
+            spacing=5,
+        ),
+        bgcolor=SURFACE["card"],
+        border_radius=10,
+        padding=10,
+        border=ft.Border.all(1, SURFACE["border"]),
+        ink=True,
+        tooltip=hint,
         **({"url": direct_url} if direct_url else {"on_click": on_click}),
     )
 
@@ -102,17 +188,47 @@ def _build_board(campaigns: list[dict], scale: float, on_open, active_filter: st
         if allowed is not None and not (set(statuses) & allowed):
             continue
         matching = [c for c in campaigns if c["status"] in statuses]
-        col_children: list[ft.Control] = [
-            ft.Text(f"{column_title} ({len(matching)})", size=fs(13, scale), weight=ft.FontWeight.BOLD),
-        ]
+        st = STATUS_STYLES.get(status_key, {"dot": BRAND_COLORS["primary"], "bg": "#EFECE6", "fg": BRAND_COLORS["text"]})
+        header = ft.Row(
+            [
+                ft.Container(width=8, height=8, border_radius=4, bgcolor=st["dot"]),
+                ft.Text(column_title, size=fs(13, scale), font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD, expand=True),
+                ft.Container(
+                    content=ft.Text(str(len(matching)), size=fs(11, scale), font_family=FONT_BOLD, color=st["fg"]),
+                    bgcolor=st["bg"],
+                    border_radius=10,
+                    padding=ft.Padding.symmetric(horizontal=7, vertical=1),
+                ),
+            ],
+            spacing=6,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+        col_children: list[ft.Control] = [header]
         if not matching:
-            col_children.append(ft.Text("항목 없음", size=fs(11, scale), color=BRAND_COLORS["text_muted"]))
-        col_children += [_job_card(j, scale, on_open, on_work if status_key == "published" else None,
-                                   on_studio if status_key == "published" else None) for j in matching[:12]]
+            col_children.append(
+                ft.Container(
+                    content=ft.Text("항목 없음", size=fs(11, scale), color=BRAND_COLORS["text_muted"]),
+                    padding=ft.Padding.symmetric(vertical=12),
+                    alignment=ft.Alignment.CENTER,
+                )
+            )
+        col_children += [
+            _job_card(j, scale, on_open, on_work if status_key == "published" else None, on_studio if status_key == "published" else None)
+            for j in matching[:12]
+        ]
         if len(matching) > 12:
             col_children.append(ft.Text(f"외 {len(matching) - 12}건", size=fs(10, scale), color=BRAND_COLORS["text_muted"]))
-        columns.append(ft.Container(content=ft.Column(col_children, spacing=8), expand=True))
-    return ft.Row(columns, spacing=12, vertical_alignment=ft.CrossAxisAlignment.START)
+        columns.append(
+            ft.Container(
+                content=ft.Column(col_children, spacing=8),
+                bgcolor=SURFACE["subtle"],
+                border=ft.Border.all(1, SURFACE["border"]),
+                border_radius=12,
+                padding=10,
+                expand=True,
+            )
+        )
+    return ft.Row(columns, spacing=10, vertical_alignment=ft.CrossAxisAlignment.START)
 
 
 def _clickable_card(card: ft.Control, key: str, active_filter: str | None, on_filter) -> ft.Control:
@@ -122,8 +238,12 @@ def _clickable_card(card: ft.Control, key: str, active_filter: str | None, on_fi
         on_filter(None if selected else key)
 
     return ft.Container(
-        content=card, expand=True, ink=True, on_click=on_click, border_radius=10,
-        border=ft.Border.all(2, BRAND_COLORS["secondary"]) if selected else None,
+        content=card,
+        expand=True,
+        ink=True,
+        on_click=on_click,
+        border_radius=12,
+        border=ft.Border.all(2, BRAND_COLORS["primary"]) if selected else None,
         tooltip="다시 누르면 전체 보기" if selected else "누르면 이 상태의 글만 봅니다",
     )
 
@@ -133,7 +253,16 @@ def _build_failed_section(campaigns: list[dict], scale: float, refresh) -> list[
     if not failed:
         return []
 
-    out: list[ft.Control] = [ft.Divider(), ft.Text("⚠️ 실패한 작업", size=fs(16, scale), weight=ft.FontWeight.BOLD)]
+    out: list[ft.Control] = [
+        ft.Divider(color=SURFACE["border"]),
+        ft.Row(
+            [
+                ft.Icon(ft.Icons.ERROR_OUTLINE, size=18, color="#B3261E"),
+                ft.Text("실패한 작업", size=fs(16, scale), font_family=FONT_BOLD, weight=ft.FontWeight.BOLD),
+            ],
+            spacing=6,
+        ),
+    ]
     for job in failed:
         job_id = job["id"]
 
@@ -144,17 +273,28 @@ def _build_failed_section(campaigns: list[dict], scale: float, refresh) -> list[
         def on_delete(e: ft.Event, job: dict = job) -> None:
             confirm_delete_campaign(e.control.page, job, lambda: refresh(True))
 
-        out.append(ft.Container(
-            content=ft.Column([
-                ft.Text(display_title(job, 60), weight=ft.FontWeight.BOLD, size=fs(13, scale)),
-                ft.Text(job.get("publish_error") or "원인 미기록", size=fs(11, scale), color=BRAND_COLORS["text_muted"]),
-                ft.Row([
-                    ft.OutlinedButton("🔁 다시 시도", on_click=on_retry),
-                    ft.OutlinedButton("🗑️ 삭제", on_click=on_delete),
-                ], spacing=8),
-            ], spacing=6),
-            border=ft.Border.all(1, "#E4DCC8"), border_radius=10, padding=12,
-        ))
+        out.append(
+            ft.Container(
+                content=ft.Column(
+                    [
+                        ft.Text(display_title(job, 60), font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD, size=fs(13, scale)),
+                        ft.Text(job.get("publish_error") or "원인 미기록", size=fs(11, scale), color=BRAND_COLORS["text_muted"]),
+                        ft.Row(
+                            [
+                                ft.OutlinedButton("다시 시도", icon=ft.Icons.REFRESH, on_click=on_retry),
+                                ft.OutlinedButton("삭제", icon=ft.Icons.DELETE_OUTLINE, on_click=on_delete),
+                            ],
+                            spacing=8,
+                        ),
+                    ],
+                    spacing=6,
+                ),
+                bgcolor=SURFACE["card"],
+                border=ft.Border.all(1, "#F3C1BC"),
+                border_radius=10,
+                padding=12,
+            )
+        )
     return out
 
 
@@ -169,7 +309,7 @@ def _build_reset_section(page: ft.Page, scale: float, campaigns: list[dict], fil
                 action_box.content = build_actions()
                 action_box.update()
 
-            return ft.FilledButton("🗑️ 콘텐츠 초기화", on_click=on_ask)
+            return ft.FilledButton("콘텐츠 초기화", icon=ft.Icons.DELETE_SWEEP_OUTLINED, bgcolor="#B3261E", on_click=on_ask)
 
         def on_confirm(e: ft.Event) -> None:
             removed = repo.reset_generated_content()
@@ -221,7 +361,7 @@ def _build_reset_section(page: ft.Page, scale: float, campaigns: list[dict], fil
         action_box,
     ], spacing=8)
 
-    return [ft.Divider()] + collapsible("⚠️ 콘텐츠 초기화", body)
+    return [ft.Divider(color=SURFACE["border"])] + collapsible("콘텐츠 초기화", body)
 
 
 def _exports_mb() -> float:
@@ -274,14 +414,16 @@ def _build_body(page: ft.Page, scale: float, refresh, state: AppState, view: dic
     if month["unpriced_calls"]:
         cost_note += f" · 단가 미등록 {month['unpriced_calls']}회 제외"
     controls: list[ft.Control] = [
-        ft.Text("파이프라인 대시보드", size=fs(24, scale), weight=ft.FontWeight.BOLD),
-        ft.Text(
+        page_header(
+            "파이프라인 대시보드",
             "메모 → 초안 → 게시까지의 진행 상황과 이번 달 AI 비용을 한눈에 봅니다(토큰 절감 내역은 설정 → 사용량). "
             "카드를 누르면 그 상태의 글만, 글을 누르면 워크벤치에서 그 글이 열립니다.",
-            size=fs(12, scale), color=BRAND_COLORS["text_muted"],
+            icon=ft.Icons.DASHBOARD_OUTLINED,
+            actions=[ft.OutlinedButton("새로고침", icon=ft.Icons.REFRESH, on_click=on_refresh)],
+            scale=scale,
         ),
     ]
-    controls.append(_setup_panel(scale))
+    controls.append(_setup_panel(scale, state))
     controls.append(blog_panel.build(page, scale, state, refresh))
     warning = repo.budget_message()
     if warning:
@@ -303,12 +445,12 @@ def _build_body(page: ft.Page, scale: float, refresh, state: AppState, view: dic
     if active_filter:
         label = {"active": "작업 중", "draft": "초안 완료", "published": "게시 완료"}[active_filter]
         controls.append(ft.Row([
-            ft.Text(f"🔎 '{label}' 글만 보는 중", size=fs(12, scale), color=BRAND_COLORS["secondary"]),
+            ft.Icon(ft.Icons.FILTER_ALT_OUTLINED, size=16, color=BRAND_COLORS["secondary"]),
+            ft.Text(f"'{label}' 글만 보는 중", size=fs(12, scale), color=BRAND_COLORS["secondary"]),
             ft.TextButton("전체 보기", on_click=lambda e: on_filter(None)),
-        ]))
+        ], spacing=6))
     controls.append(_build_board(campaigns, scale, open_job, active_filter, open_work, open_studio))
     controls += _build_failed_section(campaigns, scale, refresh)
-    controls += [ft.Divider(), ft.OutlinedButton("🔄 새로고침", on_click=on_refresh)]
     controls += _build_reset_section(page, scale, campaigns, file_count, total_bytes, refresh)
 
     return ft.Column(controls, spacing=14, scroll=ft.ScrollMode.AUTO, expand=True)
