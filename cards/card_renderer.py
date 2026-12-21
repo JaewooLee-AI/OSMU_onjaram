@@ -295,6 +295,13 @@ class CardNewsRendererService(TriLayoutMixin, OnjaramLayoutMixin, EditorialLayou
             return ctx.slide.slide_type in ("cover", "call_to_action", "single")
         return True
 
+    def _logo_rgba(self, ctx: "_Ctx", size: int, plate: bool = False) -> Optional[Image.Image]:
+        """회사 로고(브랜드 킷 → 회사 정보에서 올린 그림)를 size×size 안에 맞춘 RGBA. 없거나 못 읽거나, 이 카드에는 넣지 않게 했으면 None.
+        로고 넣기(`BrandElements.logo`): all — 디자인이 정한 자리 모두, cover_cta — 표지·상담 안내 카드만, none — 넣지 않음."""
+        if not self._logo_visible(ctx):
+            return None
+        return bk.logo_image(ctx.kit.logo_path, size, plate)
+
     def _paste_logo(self, img: Image.Image, ctx: "_Ctx", x: int, y: int, height: int, dark: bool) -> int:
         """로고 이미지(없으면 브랜드명 배지)를 그리고 폭을 반환"""
         if ctx.kit.logo_path:

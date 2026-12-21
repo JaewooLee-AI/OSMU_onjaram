@@ -28,7 +28,7 @@ from flet_app.theme import BRAND_COLORS, fs
 from flet_app.views.card_types_view import _src
 
 
-_RENDER_DIR_RE = re.compile(r"^\d{8}-\d{6}(-r)?$")
+_RENDER_DIR_RE = re.compile(r"^\d{8}-\d{6}(-r\d*)?$")
 
 
 def _u(control) -> None:
@@ -150,21 +150,35 @@ def save_storyboard(campaign_id: str, sb: EditableStoryboard) -> None:
     repo.update_campaign(campaign_id, card_storyboard=sb.model_dump(mode="json"))
 
 
-def slide_fingerprint(sb: EditableStoryboard, index: int) -> str:
-    """카드 한 장의 그림에 영향을 주는 값의 지문(문구·사진·디자인). 그린 뒤 바뀌었는지 알아보는 데 쓴다."""
+def card_look(sb: EditableStoryboard) -> list:
+    """카드 묶음 전체의 그림에 영향을 주는 바깥 값: 디자인의 실제 색(기본 색을 바꾸면 달라짐)·회사 로고·킷 이름·연락처.
+    글 내용은 그대로인데 이 값이 바뀌면(로고를 올림, 기본 배색이 바뀜, 전화번호를 고침) 그림도 다시 그려야 한다."""
+    try:
+        from cards import brand as bk
+        kit = bk.load_kit(sb.brand_id) if sb.brand_id else bk.active_kit()          # 렌더러(_kit)와 같은 킷
+        k = [kit.brand_name, kit.phone, kit.email, kit.address, kit.footer_text, kit.logo_file, kit.tagline]
+    except Exception:  # noqa: BLE001 — 지문 때문에 화면이 멈추지 않게
+        k = []
+    return [design_templates.get(sb.design_id).colors, k, sb.brand_elements.logo, sb.brand_elements.series_label]
+
+
+def slide_fingerprint(sb: EditableStoryboard, index: int, look: list | None = None) -> str:
+    """카드 한 장의 그림에 영향을 주는 값의 지문(문구·사진·디자인·색·로고·연락처). 그린 뒤 바뀌었는지 알아보는 데 쓴다."""
     import hashlib
     import json
     c = sb.card_slides[index]
     asset = sb.asset(c.asset_id)
     parts = [sb.design_id, c.slide_type, c.lead_headline, c.body_content, c.takeaway, c.stat_value, c.stat_label,
-             c.asset_id, asset.path if asset else "", c.text_position, c.comparison_table, c.style, sb.aspect, c.qr_image, c.qr_caption, c.promo_badge]
+             c.asset_id, asset.path if asset else "", c.text_position, c.comparison_table, c.style, sb.aspect, c.qr_image, c.qr_caption, c.promo_badge,
+             card_look(sb) if look is None else look]
     return hashlib.sha256(json.dumps(parts, ensure_ascii=False, default=str).encode()).hexdigest()[:12]
 
 
 def stale_cards(sb: EditableStoryboard) -> list[int]:
     """그린 뒤 바뀌어서 그림이 옛 내용인 카드 번호(0부터)."""
+    look = card_look(sb)
     return [i for i in range(len(sb.card_slides))
-            if i >= len(sb.render_hashes) or sb.render_hashes[i] != slide_fingerprint(sb, i)]
+            if i >= len(sb.render_hashes) or sb.render_hashes[i] != slide_fingerprint(sb, i, look)]
 
 
 # 마지막으로 그렸을 때 글자가 잘린 카드(글 id → {카드 번호: [잘린 글]}). 앱이 떠 있는 동안만 기억한다.
@@ -181,6 +195,69 @@ def clip_note(campaign_id: str, index: int | None = None) -> str:
     return f"\n{msg}" if msg else ""
 
 
+# ------------------------------------------------------------------ 내 글로 미리보기·디자인 비교
+CONTENT_PREVIEW_DIR = os.path.join(preview.PREVIEW_DIR, "content")
+
+
+def preview_storyboard(campaign: dict, type_id: str | None, count: int | None = None,
+                       source: str | None = None) -> EditableStoryboard | None:
+    """이 글의 원고·사진으로 규칙 기반 카드 기획을 만들어 돌려줍니다(AI·비용 없음, 글에 저장하지 않음).
+    원고가 없으면 None — 화면은 샘플 미리보기로 대신합니다."""
+    from flet_app import outputs
+
+    text = outputs.source_text(campaign, source)
+    if not text:
+        return None
+    sb, _ = plan_cards(
+        text, type_id, kit_id=campaign.get("brand_kit_id"), count=count, use_llm=False,
+        assets=_assets_of(campaign),
+        elements=BrandElements(series_label=outputs.SERIES_LABELS.get(campaign.get("post_type") or "", "")),
+        image_mode="own_first",
+    )
+    sync_assets(sb, campaign)
+    return sb
+
+
+def compare_indexes(sb: EditableStoryboard, limit: int = 3) -> list[int]:
+    """디자인 비교에 쓸 대표 카드: 표지 + 사진·글 카드 하나 + 목록·안내 카드 하나(없으면 앞에서부터)."""
+    n = len(sb.card_slides)
+    picks = [0] if n else []
+    types = [s.slide_type for s in sb.card_slides]
+    for group in (("body", "single", "quote", "qa"), ("steps", "checklist", "event_info", "big_number",
+                                                       "comparison_table", "call_to_action")):
+        k = next((j for j in range(1, n) if types[j] in group and j not in picks), None)
+        if k is not None:
+            picks.append(k)
+    for j in range(n):
+        if len(picks) >= limit:
+            break
+        if j not in picks:
+            picks.append(j)
+    return sorted(picks[:limit])
+
+
+def render_preview_cards(sb: EditableStoryboard, design_id: str, aspect: str = "4:5",
+                         indexes: list[int] | None = None, tag: str = "now") -> list[str]:
+    """스토리보드를 다른 디자인·크기로 미리 그립니다(글의 카드·저장 내용은 건드리지 않음). 반환: 그린 PNG 경로(indexes 순서)."""
+    copy = sb.model_copy(deep=True)
+    copy.design_id = design_id
+    copy.aspect = aspect if design_templates.get(design_id).layout in ("tri", "ed", "rp") else "4:5"
+    out = os.path.join(CONTENT_PREVIEW_DIR, tag, design_id.replace("@", "_"))
+    shutil.rmtree(out, ignore_errors=True)
+    service = CardNewsRendererService(export_dir=out)
+    idx = list(range(len(copy.card_slides))) if indexes is None else list(indexes)
+
+    async def _all() -> list[str]:
+        return [await service.render_slide(copy, i) for i in idx]
+
+    return asyncio.run(_all())
+
+
+def clear_content_previews() -> None:
+    """지난 '내 글로 미리보기' 그림을 지웁니다(열 때마다 새로 그려서 쌓이지 않게)."""
+    shutil.rmtree(CONTENT_PREVIEW_DIR, ignore_errors=True)
+
+
 def render_storyboard(campaign_id: str, sb: EditableStoryboard) -> list[str]:
     """카드를 PNG로 그립니다. 이전 렌더링 폴더는 지우고 새 폴더(시각)에 씁니다(그림 캐시 문제 방지)."""
     base = os.path.join(EXPORTS_DIR, "cards", campaign_id)
@@ -193,7 +270,8 @@ def render_storyboard(campaign_id: str, sb: EditableStoryboard) -> list[str]:
         # 이전 렌더링 폴더(시각 이름)만 지운다 — AI 이미지가 있는 assets/ 등 다른 폴더는 절대 지우지 않는다.
         if old != out and os.path.isdir(old) and _RENDER_DIR_RE.match(name):
             shutil.rmtree(old, ignore_errors=True)
-    sb.render_hashes = [slide_fingerprint(sb, i) for i in range(len(sb.card_slides))]
+    look = card_look(sb)
+    sb.render_hashes = [slide_fingerprint(sb, i, look) for i in range(len(sb.card_slides))]
     repo.update_campaign(campaign_id, card_export_dir=out, card_storyboard=sb.model_dump(mode="json"))
     return paths
 
@@ -207,7 +285,12 @@ def render_one(campaign_id: str, sb: EditableStoryboard, index: int) -> list[str
     if not old or not all(os.path.exists(p) for p in expected):
         return render_storyboard(campaign_id, sb)
     base = os.path.dirname(old)
-    out = os.path.join(base, time.strftime("%Y%m%d-%H%M%S") + "-r")
+    # 같은 초에 여러 번 다시 그려도(고치면 바로 다시 그리기) 폴더 이름이 겹치지 않게 번호를 붙인다
+    stamp, n = time.strftime("%Y%m%d-%H%M%S"), 0
+    out = os.path.join(base, stamp + "-r")
+    while os.path.exists(out):
+        n += 1
+        out = os.path.join(base, f"{stamp}-r{n}")
     shutil.copytree(old, out)
     service = CardNewsRendererService(export_dir=out)
     asyncio.run(service.render_slide(sb, index))

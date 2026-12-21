@@ -16,13 +16,14 @@ from PIL import Image, ImageDraw
 
 from cards import card_types, design_templates
 from cards.card_renderer import CardNewsRendererService
+from cards.fonts import _default_korean_font
 from cards.images import PHOTO_TYPES
 from cards.paths import DATA_DIR
 from cards.schema import CardSlide, EditableStoryboard, MediaAsset
 from core import repo
 
 PREVIEW_DIR = os.path.join(DATA_DIR, "previews")
-_VERSION = "v4"   # 샘플 문구나 그리는 방식을 바꾸면 올려서 캐시를 버린다
+_VERSION = "v5"   # 샘플 문구나 그리는 방식을 바꾸면 올려서 캐시를 버린다
 
 # 원형별 샘플(제목·본문·마무리 한 줄). 실제 내담자·사실이 아닌 일반적인 예시 문구입니다.
 _SAMPLES: Dict[str, Dict[str, str]] = {
@@ -32,7 +33,7 @@ _SAMPLES: Dict[str, Dict[str, str]] = {
     "steps": {"h": "마음을 가라앉히는 *3단계*", "b": "1. 숨을 천천히 들이쉬기\n2. 지금 느낌 이름 붙이기\n3. 어깨 힘 빼기", "t": "천천히, 한 단계씩"},
     "checklist": {"h": "마음 점검 *체크리스트*", "b": "- 잠이 얕아졌어요\n- 작은 일에 예민해져요\n- 쉬어도 개운하지 않아요", "t": "해당이 많다면 쉬어 가요"},
     "qa": {"h": "상담은 꼭 힘들어야 받나요?", "b": "아니요. 마음을 미리 돌보는 것도 좋은 이유가 됩니다.", "t": "편하게 문의하세요"},
-    "quote": {"h": "쉬어가도 괜찮아요", "b": "잠시 멈추는 것도 앞으로 가는 방법이에요.", "t": "온자람"},
+    "quote": {"h": "쉬어가도 괜찮아요", "b": "잠시 멈추는 것도 앞으로 가는 방법이에요.", "t": "멈춤도 회복의 한 걸음"},
     "big_number": {"h": "숫자로 보는 마음 건강", "b": "", "t": "예시 숫자입니다", "v": "3가지", "l": "오늘의 작은 실천"},
     "comparison_table": {"h": "혼자 vs 함께", "b": "", "t": "함께하면 부담이 줄어요"},
     "event_info": {"h": "마음 돌봄 프로그램 안내", "b": "일시: 예시 일정\n장소: 예시 장소\n대상: 누구나", "t": "자세한 내용은 문의 주세요"},
@@ -71,7 +72,8 @@ def _placeholder_photo(path: str) -> None:
     d.ellipse([w * 0.62, h * 0.12, w * 0.62 + 150, h * 0.12 + 150], fill="#F1F2EF")
     d.polygon([(0, h), (0, h * 0.72), (w * 0.3, h * 0.55), (w * 0.55, h * 0.74), (w * 0.8, h * 0.5), (w, h * 0.68), (w, h)], fill="#B3BAB1")
     d.polygon([(0, h), (0, h * 0.86), (w * 0.4, h * 0.74), (w * 0.75, h * 0.88), (w, h * 0.8), (w, h)], fill="#9AA399")
-    d.text((w // 2, h // 2), "사진", fill="#7F887E", anchor="mm")
+    # Pillow 기본 글꼴에는 한글이 없어 □로 깨지므로 동봉한 한글 글꼴로 쓴다.
+    d.text((w // 2, h // 2), "사진 자리", fill="#7F887E", anchor="mm", font=_default_korean_font(64, "bold"))
     img.save(path, "PNG")
 
 
@@ -102,7 +104,7 @@ def _render(slides: List[Tuple[str, str]], design_id: str, aspect: str = "4:5") 
     expected = [os.path.join(out, f"slide_{i + 1:02d}.png") for i in range(len(slides))]
     if not all(os.path.exists(p) for p in expected):
         os.makedirs(out, exist_ok=True)
-        photo_path = os.path.join(PREVIEW_DIR, "placeholder.png")
+        photo_path = os.path.join(PREVIEW_DIR, f"placeholder_{_VERSION}.png")
         if not os.path.exists(photo_path):
             os.makedirs(PREVIEW_DIR, exist_ok=True)
             _placeholder_photo(photo_path)

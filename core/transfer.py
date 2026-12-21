@@ -104,6 +104,34 @@ class TransferError(Exception):
 
 # --- 비밀번호 암호화 ---------------------------------------------------------
 
+
+def _logo_b64() -> str:
+    """회사 로고 그림을 base64로(없으면 빈 문자열) — 받는 PC에 같은 로고가 들어가게."""
+    import base64
+
+    from cards.paths import BRAND_ASSETS_DIR
+
+    name = repo.get_company_profile().get("logo_file") or ""
+    path = os.path.join(BRAND_ASSETS_DIR, name) if name else ""
+    if not path or not os.path.exists(path):
+        return ""
+    with open(path, "rb") as f:
+        return base64.b64encode(f.read()).decode()
+
+
+def _restore_logo(data: str | None, name: str | None) -> str:
+    """보낸 로고를 받는 PC의 데이터 폴더 brand/에 씁니다. 반환: 저장한 파일 이름(로고가 없으면 빈 문자열)."""
+    import base64
+
+    from cards.paths import BRAND_ASSETS_DIR
+
+    if not data or not name or "/" in name or "\\" in name or ".." in name:
+        return ""
+    os.makedirs(BRAND_ASSETS_DIR, exist_ok=True)
+    with open(os.path.join(BRAND_ASSETS_DIR, name), "wb") as f:
+        f.write(base64.b64decode(data))
+    return name
+
 def _derive(password: str, salt: bytes, iterations: int = _KDF_ITERATIONS) -> bytes:
     kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=iterations)
     return kdf.derive(password.encode("utf-8"))
@@ -388,6 +416,7 @@ def export_bundle(parts: List[str], password: Optional[str] = None) -> bytes:
     if "company" in parts:
         contents["company"] = {
             "company_profile": repo.get_company_profile(),
+            "logo_png": _logo_b64(),
             "app_settings": repo.get_app_settings(),
             "app_state": _state_values("company"),
         }
@@ -727,7 +756,11 @@ def import_bundle(raw: bytes, parts: List[str], password: Optional[str] = None) 
         keyed = {r["vendor"] for r in conn.execute("select vendor from llm_settings")}
         if "company" in parts:
             company = contents.get("company") or {}
-            profile = company.get("company_profile") or {}
+            profile = dict(company.get("company_profile") or {})
+            if "logo_png" in company:           # 로고 기능 전에 만든 파일에는 이 항목이 없다 — 그때는 받는 PC의 로고를 그대로 둔다
+                profile["logo_file"] = _restore_logo(company.get("logo_png"), profile.get("logo_file"))
+            else:
+                profile.pop("logo_file", None)
             _update_single_row(conn, "company_profile", repo._encode(
                 {k: profile[k] for k in repo.COMPANY_FIELDS if k in profile},
                 repo._COMPANY_JSON_COLS, repo._COMPANY_BOOL_COLS,

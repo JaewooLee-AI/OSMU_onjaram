@@ -82,6 +82,7 @@ class Content:
     phone: str = ""
     address: str = ""
     quote: bool = False
+    logo: str = ""                                 # 회사 로고 그림 경로(상담 안내 장면의 전화 칸에)
 
     def chars(self) -> int:
         n = len(clean(self.title)) + len(clean(self.sub)) + sum(len(clean(x)) for x in self.lines)
@@ -340,6 +341,11 @@ def build_panel(c: Content, pal: dict, width: int, scale: float, framed: bool, t
         pf = display_font(int(96 * s), c.phone)
         while pf.getlength(c.phone) > inner - 60 and pf.size > 50:
             pf = display_font(pf.size - 6, c.phone)
+        from cards.brand import logo_image
+        lg = logo_image(c.logo, int(112 * s), plate=True) if c.logo else None
+        if lg is not None:                         # 회사 로고: 전화 칸 오른쪽 위 — 번호 폭은 그만큼 줄인다
+            while pf.getlength(c.phone) > inner - 60 - lg.width - 30 and pf.size > 50:
+                pf = display_font(pf.size - 6, c.phone)
         ph = text_block(c.phone, pf, "#FFFFFF", inner, 1, 1.1)
         addr = text_block(c.address, korean_font(int(40 * s), "medium"), soft_text, inner - 60, 2) if c.address else None
         box_h = 34 + tag.height + 8 + ph.height + (addr.height + 12 if addr else 0) + 30
@@ -348,6 +354,8 @@ def build_panel(c: Content, pal: dict, width: int, scale: float, framed: bool, t
         bd.rounded_rectangle([0, 0, 12, box_h - 1], radius=6, fill=rgb(pal["accent"]) + (255,))
         box.alpha_composite(tag, (40, 34))
         box.alpha_composite(ph, (40, 34 + tag.height + 8))
+        if lg is not None:
+            box.alpha_composite(lg, (inner - 30 - lg.width, 26))
         if addr:
             box.alpha_composite(addr, (40, 34 + tag.height + 8 + ph.height + 12))
         add(box, ip, int(30 * s))
@@ -528,7 +536,7 @@ def make_source(media, size: Tuple[int, int], frames: int, motion: str):
 # =============================================================================
 class TypoScene:
     def __init__(self, content: Content, pal: dict, arrange: str, msize: Tuple[int, int], series: str, page: str,
-                 frames: int, last: bool, animated: bool, progress: Tuple[float, float]):
+                 frames: int, last: bool, animated: bool, progress: Tuple[float, float], logo: str = ""):
         self.c, self.pal, self.arr = content, pal, arrange
         self.frames, self.dur = frames, frames / FPS
         self.last, self.animated, self.progress = last, animated, progress
@@ -536,6 +544,9 @@ class TypoScene:
         self.pad = pad
         cw = W - 2 * pad
         self.chip = chip(series, pal["accent"], radius=pal["cap_radius"]) if series else None
+        # 회사 로고(첫 장면만): 시리즈 칩 왼쪽, 칩과 같은 높이 — 영상 위에서도 보이게 글자형 로고는 흰 판
+        from cards.brand import logo_image
+        self.logo = logo_image(logo, 72, plate=True) if logo else None
         self.page = _shadowed(page, display_font(28, page), "#FFFFFF", arrange == "fill") if page else None
         self.kicker = text_block(content.kicker, korean_font(38, "bold"), pal["soft"], cw, 1, shadow=arrange == "fill") if content.kicker else None
         head_h = SAFE_TOP + 60 + 22
@@ -642,8 +653,12 @@ class TypoScene:
         e = 0.0 if (self.last or not a) else prog(t, self.dur - EXIT, EXIT)
         lift = -40 * ease(e)
         # 시리즈 칩·쪽 번호는 장면이 바뀌어도 제자리에 그대로(나타나거나 빠지지 않음) — 장면 사이에 글자 없는 화면이 생기지 않게
+        cx = self.pad
+        if self.logo is not None:
+            paste(layer, self.logo, self.pad, SAFE_TOP + 30 - self.logo.height // 2)
+            cx += self.logo.width + 16
         if self.chip:
-            paste(layer, self.chip, self.pad, SAFE_TOP)
+            paste(layer, self.chip, cx, SAFE_TOP)
         if self.page:
             paste(layer, self.page, W - self.pad - self.page.width, SAFE_TOP + 14)
         if self.arr == "none" and self.c.quote:
@@ -727,11 +742,12 @@ def count_up(final: str, frac: float) -> str:
 
 
 def render_segment(out: str, content: Content, pal: dict, media, frames: int, *, series: str = "", page: str = "",
-                   last: bool = False, animated: bool = True, progress: Tuple[float, float] = (0.0, 1.0), motion: str = "zoom_in") -> dict:
+                   last: bool = False, animated: bool = True, progress: Tuple[float, float] = (0.0, 1.0), motion: str = "zoom_in",
+                   logo: str = "") -> dict:
     """장면 하나를 `frames`장짜리 H.264 조각으로. 반환: {'arrangement', 'trimmed'}. 영상을 읽지 못하면 RuntimeError."""
     size = media_size(media)
     arr = arrangement(media, size)
-    scene = TypoScene(content, pal, arr, size, series, page, frames, last, animated, progress)
+    scene = TypoScene(content, pal, arr, size, series, page, frames, last, animated, progress, logo)
     source = make_source(media, scene.media_box(), frames, motion) if arr != "none" else None
     cmd = [ffmpeg_tools.ffmpeg(), "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS),
            "-i", "-", "-frames:v", str(frames), "-pix_fmt", "yuv420p", *ffmpeg_tools.h264_args("good", "veryfast"), "-r", str(FPS), out]

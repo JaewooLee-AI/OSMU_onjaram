@@ -69,8 +69,8 @@ def _draw_footer_row(
     rw = int(rf.getlength(right)) if right else 0
     if left:
         max_lw = max(120, (W - 2 * P) - rw - (32 if right else 0))
-        lf = korean_font(26, left_weight)
-        for size in (26, 24, 22):
+        lf = korean_font(30, left_weight)
+        for size in (30, 27, 24):
             cand = korean_font(size, left_weight)
             lf = cand
             if cand.getlength(left) <= max_lw:
@@ -133,7 +133,7 @@ def draw_take_line(renderer, draw, ctx, k, box) -> None:
     gold = k.get("gold", k["accent"])
     draw.line([x0, y0, x1, y0], fill=k["line"], width=2)
     cy = (y0 + y1) // 2 + 2
-    draw.rectangle([x0, cy - 20, x0 + 7, cy + 20], fill=gold)
+    draw.ellipse([x0 + 2, cy - 7, x0 + 16, cy + 7], fill=gold)     # 세로 막대는 글자 커서처럼 보여 동그라미로
     font, lines = renderer._fit_lines(text, x1 - x0 - 30, int(36 * ctx.takeaway_scale), 28, 1, "bold")
     if lines and lines[-1].endswith("…"):
         font, lines = renderer._fit_lines(text, x1 - x0 - 30, int(30 * ctx.takeaway_scale), 22, 2, "bold")
@@ -264,7 +264,7 @@ class EditorialLayoutMixin:
             draw.text((P + kw / 2, y + kh / 2), kick, font=kf, fill=on_color(badge_fill), anchor="mm")
 
         page = f"{ctx.index + 1:02d} / {ctx.total:02d}"
-        pf = korean_font(23, "bold")
+        pf = korean_font(28, "bold")
         pw = int(pf.getlength(page)) + 34
         draw.rounded_rectangle([W - P - pw, y + 1, W - P, y + kh - 1], radius=self._r(5),
                                fill=k.get("row_panel", k["panel"]), outline=k["line"], width=1)
@@ -285,7 +285,7 @@ class EditorialLayoutMixin:
 
     def _ed_title(self, draw, ctx, k, y: int, start: int, max_h: int, bar: bool = True, badge: str = "") -> int:
         W, P = self.WIDTH, self.ED_PAD
-        tx = P + (QA_BADGE * 2 + 24 if badge else 18 if bar else 0)
+        tx = P + (QA_BADGE * 2 + 24 if badge else 0)   # 제목 앞 세로 막대는 글자 커서처럼 보여 없앰(머리줄 짧은 선이 포인트)
         tw = W - P - tx
         emph, mark = self._emph_style(ctx, k)
         size = word_fit_size(ctx.slide.lead_headline, int(start * ctx.title_scale), tw, 38)
@@ -300,8 +300,6 @@ class EditorialLayoutMixin:
         if badge:
             first_h = int(text_height(display_font(size, ctx.slide.lead_headline)) * 1.24)
             self._fit_badge(draw, P, y + max(0, first_h // 2 - QA_BADGE), badge, k["accent"])
-        elif bar and end > y + 8:
-            draw.rectangle([P, y + 6, P + 7, end - 4], fill=k.get("gold", k["accent"]))
         self._ed_note(title=(int(P - 2), int(y), int(W - P), int(end + 2)))
         return end
 
@@ -394,8 +392,8 @@ class EditorialLayoutMixin:
 
         # 좌측: 로열 골드 엠블럼 + 브랜드명
         emblem_x = P + 8
-        self._ed_heart(draw, emblem_x, mid_y, 9, k["accent"])
-        text_x = P + 26
+        self._ed_heart(draw, emblem_x, mid_y, 11, k["accent"])
+        text_x = P + 30
 
         right = ""
         has_phone = ends and ctx.el.show_phone and bool(ctx.kit.phone) and not getattr(ctx, "cta_hero", False)
@@ -406,20 +404,20 @@ class EditorialLayoutMixin:
 
         rw = 0
         if has_phone and right:
-            rf = korean_font(24, "bold")
+            rf = korean_font(29, "bold")
             rw = int(rf.getlength(right)) + 34
-            bx0, by0, bx1, by1 = W - P - rw, mid_y - 22, W - P, mid_y + 22
+            bx0, by0, bx1, by1 = W - P - rw, mid_y - 25, W - P, mid_y + 25
             draw.rounded_rectangle([bx0, by0, bx1, by1], radius=self._r(6), fill=k["navy"], outline=k.get("gold", T.GOLD), width=1)
             draw.text(((bx0 + bx1) / 2, mid_y), right, font=rf, fill=T.IVORY, anchor="mm")
         elif right:
-            rf = korean_font(22, "semibold")
+            rf = korean_font(28, "semibold")
             rw = int(rf.getlength(right))
-            draw.text((W - P, mid_y), right, font=rf, fill=k["muted"], anchor="rm")
+            draw.text((W - P, mid_y), right, font=rf, fill=k["text"], anchor="rm")
 
         if brand:
             max_lw = max(120, (W - P) - rw - 24 - text_x)
-            lf = korean_font(24, "semibold")
-            for sz in (24, 22, 20):
+            lf = korean_font(30, "semibold")
+            for sz in (30, 27, 24):
                 cand = korean_font(sz, "semibold")
                 lf = cand
                 if cand.getlength(brand) <= max_lw:
@@ -427,7 +425,7 @@ class EditorialLayoutMixin:
             lbl = brand
             while lf.getlength(lbl) > max_lw and len(lbl) > 4:
                 lbl = lbl[:-2] + "…"
-            draw.text((text_x, mid_y), lbl, font=lf, fill=k["ink"] if k["dark"] else k["muted"], anchor="lm")
+            draw.text((text_x, mid_y), lbl, font=lf, fill=k["ink"] if k["dark"] else k["text"], anchor="lm")
 
     def _ed_rows(self, img, draw, ctx, k, items: List[str], box, mode: str) -> None:
         """건축 정보 카드 목록(중복 번호 자동 제거 + head/desc 2단 구성). mode: check | number."""
@@ -443,7 +441,7 @@ class EditorialLayoutMixin:
         parts = [split_item_head_desc(it) for it in items]
         tw = (x1 - x0) - badge_sz - 84
 
-        h_top = (58 if self.ED_SHORTS else 54) if roomy else 40
+        h_top = (58 if self.ED_SHORTS else 60) if roomy else 42
         h_size = min(h_top, max(24, int((h_top - 4 if roomy else 38) * ctx.body_scale * self._ed_fs)))
         while h_size > 24:
             hf = korean_font(h_size, "bold")
@@ -464,22 +462,30 @@ class EditorialLayoutMixin:
         hf = korean_font(h_size, "bold")
         df = korean_font(max(20, int(h_size * 0.76)), "regular")
         hl, dl = int(text_height(hf) * 1.25), int(text_height(df) * 1.32)
+        if not self.ED_SHORTS:
+            # 칸을 글자에 맞춰 줄임 — 칸 안 위아래가 텅 비지 않게(남는 자리는 목록 위아래로 나눔)
+            need = max(min(2, len(wrap_text_px(h, hf, tw))) * hl + ((6 + min(2, len(wrap_text_px(d, df, tw))) * dl) if d else 0)
+                       for h, d in parts)
+            row_h = min(row_h, max(badge_sz + 44, need + 104))
+            badge_sz = min(badge_sz, max(44, row_h - 32))
+            total = row_h * n + gap * (n - 1)
+            y = y0 + max(0, ((y1 - y0) - total) // 2)
         row_fill = k.get("row_panel", k["panel"])
         gold = k.get("gold", T.GOLD)
 
         for i, (head, desc) in enumerate(parts):
             self._ed_note(row=(int(x0), int(y), int(x1), int(y + row_h)))
             draw.rounded_rectangle([x0, y, x1, y + row_h], radius=self._r(10), fill=row_fill, outline=k["line"], width=2)
-            stripe = gold if i == 0 else (k["accent"] if i % 2 == 1 else k["navy"])
-            draw.rectangle([x0, y + 10, x0 + 6, y + row_h - 10], fill=stripe)
+            # 코랄(강조색)은 첫 항목 하나에만 — 번호·체크 모두 같은 규칙, 왼쪽 선은 모두 같은 색
+            draw.rectangle([x0, y + 10, x0 + 6, y + row_h - 10], fill=gold)
 
             bx, cy = x0 + 24, y + row_h // 2
             if mode == "check":
-                chk_bg = k["accent"] if i == 0 else k["navy"]
+                chk_bg = (k["accent"] if i == 0 else k["navy"]) if not k["dark"] else (gold if i == 0 else k["soft"])
                 draw.rounded_rectangle([bx, cy - badge_sz // 2, bx + badge_sz, cy + badge_sz // 2], radius=self._r(8), fill=chk_bg)
                 _draw_check_mark(draw, bx + badge_sz / 2, cy, badge_sz * 0.56, T.IVORY)
             else:
-                num_bg = k["navy"] if not k["dark"] else (gold if i == 0 else k["soft"])
+                num_bg = (k["accent"] if i == 0 else k["navy"]) if not k["dark"] else (gold if i == 0 else k["soft"])
                 num_ink = on_color(num_bg)
                 draw.rounded_rectangle([bx, cy - badge_sz // 2, bx + badge_sz, cy + badge_sz // 2], radius=self._r(8), fill=num_bg)
                 num = f"{i + 1:02d}"
@@ -646,13 +652,19 @@ class EditorialLayoutMixin:
                 if cy - r > top + 20 and cy + r < y - 20:
                     draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=mix(navy, gold, 0.55), width=2)
 
+        cx0 = P
+        logo = self._logo_rgba(ctx, 100, plate=True) if page_tag and not shorts else None
+        if logo is not None:                                              # 회사 로고: 표지 왼쪽 위(배지는 그 옆으로)
+            ly = top + 44 + 25 - logo.height // 2
+            img.paste(logo, (P, ly), logo)
+            cx0 = P + logo.width + 18
         if chip:
             cf = display_font(26, chip)
             cw, ch = int(cf.getlength(chip)) + 36, 50
             cy0 = top + 44
             fill = k["accent"]
-            draw.rounded_rectangle([P, cy0, P + cw, cy0 + ch], radius=self._r(5), fill=fill)
-            draw.text((P + cw / 2, cy0 + ch / 2), chip, font=cf, fill=on_color(fill), anchor="mm")
+            draw.rounded_rectangle([cx0, cy0, cx0 + cw, cy0 + ch], radius=self._r(5), fill=fill)
+            draw.text((cx0 + cw / 2, cy0 + ch / 2), chip, font=cf, fill=on_color(fill), anchor="mm")
         if page_tag:                                                      # 쪽 번호(리포트는 위 띠에 이미 있어 끔)
             cy0, ch = top + 44, 50
             page = f"{ctx.index + 1:02d} / {ctx.total:02d}"
@@ -672,7 +684,8 @@ class EditorialLayoutMixin:
                 y += llh
         if tlines:
             y += 30
-            draw.rectangle([P, y + 4, P + 7, y + len(tlines) * tlh - 6], fill=gold)
+            dy = y + int(text_height(tf) * 0.55)
+            draw.ellipse([P + 2, dy - 7, P + 16, dy + 7], fill=gold)
             for ln in tlines:
                 draw.text((P + 30, y), ln, font=tf, fill=T.WHITE)
                 y += tlh
@@ -728,6 +741,10 @@ class EditorialLayoutMixin:
         draw.rectangle([x0, y + 22, x0 + 9, y + hero_h - 22], fill=gold)
         ix = x0 + 48
         iw = (x1 - 40) - ix
+        logo = self._logo_rgba(ctx, min(116, max(0, hero_h - 70)), plate=True) if card and hero_h >= 200 else None
+        if logo is not None:                                              # 회사 로고: 전화 칸 오른쪽 위(글자 폭은 그만큼 줄임)
+            img.paste(logo, (int(x1 - 36 - logo.width), int(y + 30)), logo)
+            iw -= logo.width + 24
         tag = p_label if p_label and p_label not in ("문의",) else T.COPY["cta_tag"]
         tag_f = display_font(int(30 * fs), tag)
         addr_f, addr_lines = (None, [])
@@ -800,8 +817,18 @@ class EditorialLayoutMixin:
         x0, y0, x1, y1 = box
         start = int(body_start_size(body) * 1.12 * ctx.body_scale * fs)
         rule, gap = 8, 34
+        room = (y1 - y0) - rule - gap
         need = para(draw, body, (x0, y0 + rule + gap, x1, y1), k["text"], start, 26, measure=True)
-        top = y0 + max(0, ((y1 - y0) - (rule + gap + need)) * 2 // 5)
+        # 본문이 짧으면 가운데에 작게 떠서 위아래가 크게 비었다 — 영역의 55%를 채울 때까지 글자를 키운다(시작 크기의 1.5배까지)
+        size, cap = start, int(start * 1.5)
+        while size < cap and need < room * 0.55:
+            bigger = para(draw, body, (x0, y0 + rule + gap, x1, y1), k["text"], size + 4, size + 4, measure=True)
+            if bigger > room * 0.62:
+                break
+            size, need = size + 4, bigger
+        start = size
+        # 제목 가까이 — 남는 자리의 1/4만 위에(전에는 2/5라 제목과 본문 사이가 크게 비었음)
+        top = y0 + max(0, (room - need) // 4)
         draw.rounded_rectangle([x0, top, x0 + 120, top + rule], radius=4, fill=k["accent"])
         para(draw, body, (x0, top + rule + gap, x1, y1), k["text"], start, 26)
 
@@ -810,9 +837,10 @@ class EditorialLayoutMixin:
         x0, y0, x1, y1 = box
         r = QA_BADGE
         tx = x0 + 2 * r + 24
-        start = int(body_start_size(body) * ctx.body_scale * fs)
+        start = int(body_start_size(body) * 1.15 * ctx.body_scale * fs)
         need = para(draw, body, (tx, y0 + 34, x1, y1), k["text"], start, 26, measure=True)
-        top = y0 + max(0, ((y1 - y0) - (34 + max(need, 2 * r))) * 2 // 5)
+        # 답을 질문 가까이 — 전에는 남는 자리의 2/5를 위에 둬서 Q와 A 사이가 크게 비었음
+        top = y0 + min(60, max(0, ((y1 - y0) - (34 + max(need, 2 * r))) // 6))
         draw.line([x0, top, x1, top], fill=k["line"], width=2)
         a_fill = k.get("gold", k["accent"]) if k["dark"] else k.get("green", k.get("navy"))
         self._fit_badge(draw, x0, top + 34, "A", a_fill)
@@ -886,8 +914,8 @@ class EditorialLayoutMixin:
         lead_h = self._ed_paragraph(draw, leads, (x0, y0, x1, y0 + lead_box_h), k["text"], lead_start, 26, measure=True) if leads else 0
         gap = 40 if leads else 0
         n = len(items)
-        row_h = max(70, min(int(172 * fs), ((y1 - y0) - lead_h - gap) // n))
-        top = y0 + max(0, ((y1 - y0) - (lead_h + gap + row_h * n)) // 2)
+        row_h = max(70, min(int((196 if n <= 3 else 172) * fs), ((y1 - y0) - lead_h - gap) // n))
+        top = y0 + max(0, ((y1 - y0) - (lead_h + gap + row_h * n)) // 3)
         if leads:
             self._ed_paragraph(draw, leads, (x0, top, x1, top + lead_h + 4), k["text"], lead_start, 26)
         y = top + lead_h + gap
@@ -901,7 +929,7 @@ class EditorialLayoutMixin:
             draw.rounded_rectangle([x0, cy - half, x0 + lab_w, cy + half], radius=self._r(10), fill=pill)
             draw.text((x0 + lab_w / 2, cy), lab, font=lab_f, fill=on_color(pill), anchor="mm")
             vx = x0 + lab_w + 30
-            font, lines = self._fit_lines(value, x1 - vx, int(52 * ctx.body_scale * fs), 26, 2, "bold")
+            font, lines = self._fit_lines(value, x1 - vx, int((58 if n <= 3 else 52) * ctx.body_scale * fs), 26, 2, "bold")
             lh = int(text_height(font) * 1.3)
             ly = cy - lh * (len(lines) - 1) / 2
             for ln in lines:
@@ -1009,6 +1037,29 @@ class EditorialLayoutMixin:
         elif t == "big_number" and ctx.slide.stat_value and body and not shorts:
             self._fit_big_number(draw, ctx, k, body, box, lambda b: self._ed_rows(img, draw, ctx, k, body, b, "number"),
                                  self._ed_fs, k["accent"])
+        elif t == "big_number" and ctx.slide.stat_value and not shorts:
+            # 큰 숫자만 있는 카드: 상자 없이 숫자를 카드의 '절정'처럼 크게, 설명은 그 아래 가운데
+            value = ctx.slide.stat_value
+            bw, bh = box[2] - box[0], box[3] - box[1]
+            size = int(min(300, bh * 0.45) * self._ed_fs)
+            while display_font(size, value).getlength(value) > bw * 0.92 and size > 60:
+                size -= 6
+            vf = display_font(size, value)
+            vh = int(text_height(vf) * 1.05)
+            lf, lines = (self._fit_lines(ctx.slide.stat_label, bw - 40, int(48 * self._ed_fs), 26, 2, "bold")
+                         if ctx.slide.stat_label else (None, []))
+            llh = int(text_height(lf) * 1.3) if lf else 0
+            total = vh + (40 + 8 + 30 + llh * len(lines) if lines else 0)
+            top = box[1] + max(0, (bh - total) * 2 // 5)
+            self._ed_note(stat=(int(box[0]), int(top), int(box[2]), int(top + vh)))
+            draw.text((W / 2, top), value, font=vf, fill=k["accent"], anchor="ma")
+            if lines:
+                ly = top + vh + 40
+                draw.rounded_rectangle([W / 2 - 50, ly, W / 2 + 50, ly + 8], radius=4, fill=k.get("gold", k["accent"]))
+                ly += 38
+                for line in lines:
+                    draw.text((W / 2, ly), line, font=lf, fill=k["ink"], anchor="ma")
+                    ly += llh
         elif t == "big_number" and ctx.slide.stat_value:
             draw.rounded_rectangle(box, radius=self._r(14), fill=k["panel"], outline=k["line"], width=2)
             draw.rectangle([box[0], box[1] + 24, box[0] + 8, box[3] - 24], fill=k.get("gold", k["accent"]))

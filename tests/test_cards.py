@@ -221,6 +221,8 @@ def test_brand_palettes_apply_to_every_design_and_render(tmp_path, monkeypatch):
     navy = design_templates.get("tri-dark-2-5-3@navy")
     assert navy.layout == base.layout and navy.colors["primary"] == "#2C4A6F" and navy.colors["dark_bg"] == "#1C2F47"
     brand = {"#4A7C59", "#2C4A6F", "#E07A5F", "#F0ECE1", "#FAF8F5", "#2B2D2F", "#35593F", "#26372C", "#1C2F47", "#1F2F40"}
+    # 로고 색(잎 초록 #45984A·크림 #FBECC5)과 그 진한·옅은 파생색 — '로고 배색'
+    brand |= {"#45984A", "#2E6B33", "#FDF8EC", "#1E4523"}
     for p in design_templates.BRAND_PALETTES.values():
         assert set(p["colors"].values()) <= brand                                  # 브랜드 색(과 그 어두운 파생색)만 쓴다
     for d in design_templates.list_all():

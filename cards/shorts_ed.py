@@ -400,23 +400,39 @@ def _grad(w: int, h: int, color: str, a0: int, a1: int) -> Image.Image:
     return layer
 
 
-def scrim_png(path: str, pal: dict, width: int, height: int, safe_top: int, series: str, page: str, gradients: bool = True) -> str:
+def scrim_png(path: str, pal: dict, width: int, height: int, safe_top: int, series: str, page: str, gradients: bool = True,
+              logo: str = "") -> str:
     """위·아래 어두운 그라데이션 + 시리즈 이름 칩 + 쪽 번호(움직이지 않는 층, 전체 화면 크기 RGBA). gradients=False(띠 모양)면 칩·쪽 번호만."""
     img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     if gradients:
         img.alpha_composite(_grad(width, FULL_SCRIM_TOP, pal["deep"], 235, 0), (0, 0))
         img.alpha_composite(_grad(width, FULL_SCRIM_BOTTOM, pal["deep"], 0, 235), (0, height - FULL_SCRIM_BOTTOM))
+    _head_row(img, pal, width, safe_top, series, page, logo)
+    img.save(path)
+    return path
+
+
+LOGO_SIZE = 72             # 첫 장면 머리줄의 회사 로고 크기(글자 중심 모양과 같게)
+CTA_LOGO = 104             # 상담 안내 패널 오른쪽 위 로고 크기
+
+
+def _head_row(img: Image.Image, pal: dict, width: int, y: int, series: str, page: str, logo: str = "") -> None:
+    """머리줄: (회사 로고) + 시리즈 이름 칩 + 쪽 번호. 칩 높이 52px의 가운데(y+26)에 맞춘다. 로고는 첫 장면에만 넘어온다."""
+    from cards.brand import logo_image
     d = ImageDraw.Draw(img)
     pad = pal["pad"]
+    x = pad
+    lg = logo_image(logo, LOGO_SIZE, plate=True) if logo else None
+    if lg is not None:
+        img.alpha_composite(lg, (pad, max(0, y + 26 - lg.height // 2)))
+        x = pad + lg.width + 18
     if series:
         f = display_font(28, series)
         tw, h = int(f.getlength(series)) + 40, 28 + 24
-        d.rounded_rectangle([pad, safe_top, pad + tw, safe_top + h], radius=h // 2, fill=_rgba(pal["accent"], 255))
-        d.text((pad + tw / 2, safe_top + h / 2), series, font=f, fill=T.WHITE, anchor="mm")
+        d.rounded_rectangle([x, y, x + tw, y + h], radius=h // 2, fill=_rgba(pal["accent"], 255))
+        d.text((x + tw / 2, y + h / 2), series, font=f, fill=T.WHITE, anchor="mm")
     if page:
-        d.text((width - pad, safe_top + 26), page, font=display_font(26, page), fill=T.WHITE, anchor="rm")
-    img.save(path)
-    return path
+        d.text((width - pad, y + 26), page, font=display_font(26, page), fill=T.WHITE, anchor="rm")
 
 
 def full_title_png(path: str, text: str, pal: dict, width: int, safe_top: int, start: int = 80, minimum: int = 52, max_lines: int = 2):
@@ -577,7 +593,7 @@ def _fit_text(draw_font_fn, text: str, width: int, start: int, minimum: int, lin
 
 
 def panel_layers(slide, items: List[str], pal: dict, width: int, bottom: int, work_dir: str, tag: str, phone: str = "", address: str = "",
-                 top: Optional[int] = None, state: str = "on"):
+                 top: Optional[int] = None, state: str = "on", logo: str = ""):
     """정보 장면(단계·번호·체크·안내·상담 안내·큰 숫자)의 내용을 영상 위 패널로 만든다. 아래쪽(자막 바로 위)에 쌓고 위는 영상이 보이게 둔다.
     top을 주면(영상 띠 모양의 아래 띠) bottom-top 높이 안에 맞춘다.
     state: 목록·안내 줄 패널의 모양(PANEL_STATES). 상담 안내·큰 숫자 패널은 늘 "on" 모양.
@@ -658,8 +674,15 @@ def panel_layers(slide, items: List[str], pal: dict, width: int, bottom: int, wo
         h = 400
         img, d = _glass(w, h, pal, r)
         d.text((56, 70), "상담 문의", font=display_font(36, "상담 문의"), fill=_rgba(pal["soft"], 255), anchor="lm")
+        lg = None
+        if logo:                                                # 회사 로고: 패널 오른쪽 위("상담 문의" 줄)
+            from cards.brand import logo_image
+            lg = logo_image(logo, CTA_LOGO, plate=True)
+            if lg is not None:
+                img.alpha_composite(lg, (w - 40 - lg.width, 28))
         size = 140
-        while display_font(size, num).getlength(num) > w - 112 and size > 60:
+        room = w - 112 - (lg.width + 20 if lg is not None else 0)      # 전화번호가 로고와 겹치지 않게
+        while display_font(size, num).getlength(num) > room and size > 60:
             size -= 4
         d.text((56, 195), num, font=display_font(size, num), fill=T.WHITE, anchor="lm")
         if address:
@@ -766,7 +789,7 @@ def takeaway_lines(text: str, width: int, pad: int):
 
 
 def band_plan(work_dir: str, tag: str, pal: dict, width: int, height: int, safe_top: int, series: str, page: str, kicker: str,
-              title: str, takeaway: str, lower_h: int, media_size: Tuple[int, int]) -> dict:
+              title: str, takeaway: str, lower_h: int, media_size: Tuple[int, int], logo: str = "") -> dict:
     """띠 모양 장면의 배치를 정하고 움직이지 않는 층을 그린다.
     영상 창은 미디어 비율 그대로(폭 전체)가 들어가면 그 높이, 아니면 남는 높이(미디어 전체가 보이게 맞추고 양옆은 흐린 배경).
     남는 높이가 있으면 제목을 키우고(최대 108px·3줄), 그래도 남는 여백은 블록 사이에 고르게 나눈다.
@@ -835,15 +858,9 @@ def band_plan(work_dir: str, tag: str, pal: dict, width: int, height: int, safe_
     base.save(base_path)
 
     st = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    _head_row(st, pal, width, head_y + 2, series, page, logo)
     d = ImageDraw.Draw(st)
     pad = pal["pad"]
-    if series:
-        f = display_font(28, series)
-        tw = int(f.getlength(series)) + 40
-        d.rounded_rectangle([pad, head_y + 2, pad + tw, head_y + 54], radius=26, fill=_rgba(pal["accent"], 255))
-        d.text((pad + tw / 2, head_y + 28), series, font=f, fill=T.WHITE, anchor="mm")
-    if page:
-        d.text((width - pad, head_y + 28), page, font=display_font(26, page), fill=T.WHITE, anchor="rm")
     if kick_h:
         d.text((pad, kick_y), kicker, font=display_font(34, kicker), fill=_rgba(pal["soft"], 255))
     if tk_h:

@@ -2,7 +2,7 @@
 
 왼쪽은 **미리보기**(큰 카드 + 넘겨 보기 + 저장), 오른쪽은 **순서대로 따라 하는 단계**입니다.
   1 만들기  — 카드 종류·디자인만 고르고 [카드 만들기] 한 번(기획+그리기). 사진·AI·원고는 '고급'에 접어 둠.
-  2 다듬기  — 왼쪽에서 고른 카드 한 장의 문구·사진을 고치고 [적용]하면 그 카드만 다시 그립니다.
+  2 다듬기  — 왼쪽에서 고른 카드 한 장의 문구·사진을 고치고 고치면 그 카드만 바로 다시 그립니다([지금 다시 그리기]도 있음).
   3 쇼츠    — [대본 만들기] → 확인 → [쇼츠 영상 만들기](음성 비용 확인 창).
 긴 작업(기획·그리기·AI 이미지·영상)은 진행 창을 띄워 앱이 멈춘 것처럼 보이지 않게 합니다.
 로직은 outputs.plan_for_campaign / card_studio.render_* / images / shorts_script 를 그대로 씁니다(화면만 새로).
@@ -13,6 +13,8 @@ import asyncio
 
 import os
 import shutil
+import threading
+import time
 
 import flet as ft
 
@@ -33,7 +35,8 @@ from flet_app.dialogs import confirm
 from flet_app.views.card_studio import (
     _asset_label, _assets_of, _existing_paths, blog_only_extras, clip_note, load_storyboard, move_to_card_only, open_folder, render_one,
     render_storyboard,
-    save_storyboard, stale_cards, sync_assets,
+    save_storyboard, stale_cards, sync_assets, clear_content_previews, compare_indexes, preview_storyboard,
+    render_preview_cards,
 )
 from flet_app.views.card_types_view import _src
 from flet_app.views.shorts_studio import (
@@ -73,7 +76,7 @@ def _section(title: str, step: str, *controls: ft.Control) -> ft.Container:
 
 def build(page: ft.Page, state: AppState) -> ft.Control:
     scale = state.font_scale
-    S: dict = {"cid": None, "sb": None, "idx": 0, "paths": [], "report": None, "tab": "plan"}
+    S: dict = {"cid": None, "sb": None, "idx": 0, "paths": [], "report": None, "tab": "plan", "phone": False}
 
     # ------------------------------------------------------------------ 위쪽: 글 고르기 · 알림
     selector = ft.Dropdown(expand=True, label="카드·쇼츠를 만들 글", dense=True)
@@ -164,6 +167,20 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
     palette_dd = ft.Dropdown(label="배색 (브랜드 컬러)", width=300, dense=True, value="",
                              options=[ft.DropdownOption(key="", text="브랜드 기본 (선택한 브랜드 킷 색)")]
                              + [ft.DropdownOption(key=k, text=v["name"]) for k, v in design_templates.BRAND_PALETTES.items()])
+    logo_dd = ft.Dropdown(label="회사 로고", width=230, dense=True, value="all",
+                          options=[ft.DropdownOption(key="all", text="넣기 (디자인 기본 자리)"),
+                                   ft.DropdownOption(key="cover_cta", text="표지·상담 안내 카드만"),
+                                   ft.DropdownOption(key="none", text="넣지 않음")])
+
+    def on_logo(e: ft.Event | None = None) -> None:
+        """이미 만든 카드에도 바로 반영할 수 있게 카드 묶음에 저장한다(그림은 '다시 그리기' 안내를 따라 다시 그림)."""
+        if S["sb"] is not None and S["sb"].brand_elements.logo != logo_dd.value:
+            S["sb"].brand_elements.logo = logo_dd.value
+            save_storyboard(S["cid"], S["sb"])
+            draw_left()
+            _u(left_box)
+
+    logo_dd.on_select = on_logo
     type_hint = ft.Text("", size=fs(11, scale), color=BRAND_COLORS["text_muted"])
     mode_dd = ft.Dropdown(label="이미지", width=330, dense=True, value="own_first",
                           options=[ft.DropdownOption(key=k, text=v) for k, v in images.IMAGE_MODES.items()])
@@ -287,28 +304,77 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
         dd.on_select = lambda e: refresh_photo_note()
 
     def on_preview(e: ft.Event) -> None:
-        pack = packs.get(outputs.ONE_CARD_TYPE if count_dd.value == "1" else type_dd.value)
+        """미리보기: 이 글의 원고·사진으로(없으면 샘플로) 고른 디자인을 모두 그리고, 다른 디자인과 나란히 비교한다.
+        AI를 부르지 않는 규칙 기반 기획이라 비용이 없고, 글의 카드는 바꾸지 않는다."""
+        pack_id = outputs.ONE_CARD_TYPE if count_dd.value == "1" else type_dd.value
+        pack = packs.get(pack_id)
         if not pack:
             return
-        chosen_design = design_templates.with_palette(design_dd.value, palette_dd.value)
+        chosen = design_templates.with_palette(design_dd.value, palette_dd.value)
+        aspect = aspect_dd.value if follows_aspect() else "4:5"
         say("⏳ 미리보기를 그리는 중…")
 
         def _work() -> None:
+            mine: list[tuple[str, str]] = []
+            others: list[tuple] = []
+            own = False
             try:
-                items = preview.render_type_preview(pack, chosen_design, aspect_dd.value if follows_aspect() else "4:5")
+                clear_content_previews()
+                campaign = S.get("campaign") or {}
+                n = int(count_dd.value or 0) or None
+                sb = (preview_storyboard(campaign, pack_id, n, (source_field.value or "").strip() or None)
+                      if campaign else None)
+                if sb is not None:
+                    own = True
+                    sb.brand_elements.logo = logo_dd.value
+                    mine = list(zip([c.slide_type for c in sb.card_slides], render_preview_cards(sb, chosen, aspect)))
+                    idx = compare_indexes(sb)
+                    for d in design_templates.choices():
+                        if design_templates.is_legacy(d) or d.id == design_dd.value:
+                            continue
+                        did = design_templates.with_palette(d.id, palette_dd.value)
+                        others.append((d, render_preview_cards(sb, did, aspect, idx, tag="cmp")))
+                else:
+                    mine = preview.render_type_preview(pack, chosen, aspect)
             except Exception as exc:  # noqa: BLE001
                 say(f"❌ 미리보기를 만들지 못했습니다: {exc}", ok=False)
                 return
             say("")
+            ratio = CARD_ASPECTS.get(aspect, 1350) / 1080
+
+            def card_img(path: str, w: int) -> ft.Control:
+                return ft.Image(src=_src(path, w * 2), width=w, height=int(w * ratio), fit=ft.BoxFit.CONTAIN, border_radius=6)
+
+            def choose(did: str, name: str) -> None:
+                page.pop_dialog()
+                _pick_preset(did)
+                say(f"✅ 디자인을 '{name}'(으)로 바꿨습니다. [카드 만들기]를 누르면 이 디자인으로 그립니다.")
+
+            note = ("이 글의 내용과 올린 사진으로 그린 미리보기입니다. AI 없이 규칙으로 나눈 것이라 [카드 만들기] 결과와 문장은 다를 수 있습니다(비용 없음)."
+                    if own else "아직 메모·본문이 없어 샘플 문구와 가짜 사진으로 그린 예시입니다.")
+            body: list[ft.Control] = [
+                ft.Text(note, size=fs(11, scale), color=BRAND_COLORS["text_muted"]),
+                ft.Row([ft.Column([card_img(path, 240), ft.Text(f"{i}. {preview.archetype_name(arche)}", size=fs(10, scale))],
+                                  spacing=2, horizontal_alignment=ft.CrossAxisAlignment.CENTER)
+                        for i, (arche, path) in enumerate(mine, 1)], scroll=ft.ScrollMode.AUTO, spacing=12),
+            ]
+            if others:
+                body.append(ft.Divider())
+                body.append(ft.Text("다른 디자인과 비교 (같은 내용 · 대표 카드 3장)", size=fs(13, scale), font_family=FONT_SEMIBOLD))
+                for d, paths in others:
+                    short = d.name.replace("온자람 ", "")
+                    body.append(ft.Row([
+                        ft.Column([ft.Text(short, size=fs(12, scale), font_family=FONT_SEMIBOLD, width=170),
+                                   ft.Text(d.description or "", size=fs(10, scale), color=BRAND_COLORS["text_muted"], width=170,
+                                           max_lines=3, overflow=ft.TextOverflow.ELLIPSIS),
+                                   ft.OutlinedButton("이 디자인으로", on_click=lambda e, did=d.id, nm=short: choose(did, nm))],
+                                  spacing=6, width=180),
+                        *[card_img(p_, 150) for p_ in paths],
+                    ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.START))
             page.show_dialog(ft.AlertDialog(
-                title=ft.Text(f"미리보기 — {pack['name']} · {design_templates.get(chosen_design).name}"),
-                content=ft.Container(width=760, content=ft.Column([
-                    ft.Text("샘플 문구와 가짜 사진으로 그린 예시입니다.", size=fs(11, scale), color=BRAND_COLORS["text_muted"]),
-                    ft.Row([ft.Column([ft.Image(src=_src(path, 360), width=180, height=225, fit=ft.BoxFit.CONTAIN, border_radius=6),
-                                       ft.Text(f"{i}. {preview.archetype_name(arche)}", size=fs(10, scale))],
-                                      spacing=2, horizontal_alignment=ft.CrossAxisAlignment.CENTER)
-                            for i, (arche, path) in enumerate(items, 1)], scroll=ft.ScrollMode.AUTO, spacing=10),
-                ], tight=True, spacing=8)),
+                title=ft.Text(f"미리보기 — {pack['name']} · {design_templates.get(chosen).name}"),
+                content=ft.Container(width=900, height=min(760, 420 + 260 * min(2, len(others))) if others else None,
+                                     content=ft.Column(body, tight=True, spacing=10, scroll=ft.ScrollMode.AUTO)),
                 actions=[ft.TextButton("닫기", on_click=lambda e: page.pop_dialog())],
             ))
 
@@ -340,7 +406,7 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
             images.apply_mode(S["sb"])
             save_storyboard(S["cid"], S["sb"])
             added = user_placed(S["sb"]) - before
-            msg += (f" 빈 사진 칸 {added}곳에 넣었습니다. [적용]이나 [모두 다시 그리기]로 반영하세요." if added else
+            msg += (f" 빈 사진 칸 {added}곳에 넣었습니다. [지금 다시 그리기]나 [모두 다시 그리기]로 반영하세요." if added else
                     " 카드의 사진 칸이 이미 채워져 있거나 이 디자인에는 더 넣을 칸이 없어 카드에는 넣지 못했습니다 — "
                     "② 다듬기의 '사진'에서 카드마다 고르세요.")
         draw()
@@ -439,7 +505,7 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
                 design_id=design_templates.with_palette(design_dd.value, palette_dd.value),
                 aspect=aspect_dd.value if follows_aspect() else "4:5",
                 use_ai=ai_switch.value, image_mode=mode_dd.value, source=source_field.value or None,
-                count=None if one else int(count_dd.value or 0) or None,
+                count=None if one else int(count_dd.value or 0) or None, logo=logo_dd.value,
             )
             progress("카드를 그리는 중…")
             paths = render_storyboard(S["cid"], sb)
@@ -471,7 +537,7 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
     section_a = _section("카드 만들기", "①",
                          ft.Text("디자인 스타일 빠른 선택", size=fs(11, scale), font_family=FONT_SEMIBOLD, color=BRAND_COLORS["text_muted"]),
                          preset_row,
-                         ft.Row([type_dd, design_dd, palette_dd, aspect_dd, ft.OutlinedButton("미리보기", icon=ft.Icons.IMAGE_OUTLINED, on_click=on_preview)],
+                         ft.Row([type_dd, design_dd, palette_dd, aspect_dd, logo_dd, ft.OutlinedButton("미리보기·디자인 비교", icon=ft.Icons.IMAGE_OUTLINED, on_click=on_preview)],
                                 spacing=8, wrap=True), aspect_note,
                          type_hint, extras_box, ft.Row([count_dd, ft.OutlinedButton("카드용 사진 올리기", icon=ft.Icons.ADD_PHOTO_ALTERNATE, on_click=on_pick_photos),
                                                          ft.OutlinedButton("보관함에서 고르기", icon=ft.Icons.COLLECTIONS_OUTLINED, on_click=on_pick_from_vault),
@@ -511,7 +577,11 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
                            fit=ft.BoxFit.CONTAIN, border_radius=10)
         else:
             big = ft.Container(width=400, height=500, bgcolor="#F3F1EC", border_radius=12, alignment=ft.Alignment.CENTER,
-                               content=ft.Text("아직 그리지 않았습니다.\n② 다듬기의 [적용]을 누르세요.", text_align=ft.TextAlign.CENTER))
+                               content=ft.Text("아직 그리지 않았습니다.\n② 다듬기의 [지금 다시 그리기]를 누르세요.", text_align=ft.TextAlign.CENTER))
+        if S["phone"] and paths and os.path.exists(paths[i]):
+            big = phone_frame(paths[i], CARD_ASPECTS.get(sb.aspect, 1350) / 1080)
+        phone_sw = ft.Switch(label="📱 실제 휴대폰 크기로 보기", value=S["phone"], scale=0.9,
+                             on_change=lambda e: (S.__setitem__("phone", bool(e.control.value)), draw_left(), _u(left_box)))
         # 작은 그림은 한 줄에 모두 들어가게 크기를 맞춘다(카드 최대 8장 — 옆으로 넘기거나 줄을 바꾸면 아래 저장 버튼이 밀려 안 보임).
         count = len(paths) if paths else n
         tw = max(36, min(70, (404 - (count - 1) * 6) // max(1, count) - 6))
@@ -572,6 +642,7 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
                         ft.Text(f"PNG {len(paths)}장 · {folder}", size=fs(10, scale), color=BRAND_COLORS["text_muted"], selectable=True)]
         left_box.content = ft.Column([
             *banner,
+            *([phone_sw] if paths else []),
             big,
             ft.Row([ft.IconButton(ft.Icons.CHEVRON_LEFT, on_click=lambda e: select(max(0, i - 1)), disabled=i == 0),
                     ft.Text(f"{i + 1} / {n} · {preview.archetype_name(sb.card_slides[i].slide_type)}", size=fs(12, scale)),
@@ -580,8 +651,66 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
             thumbs, *save_row,
         ], spacing=8, width=410, scroll=ft.ScrollMode.AUTO)      # 창이 낮아도 아래 저장 버튼까지 내려 볼 수 있게
 
+    def phone_frame(path: str, ratio: float) -> ft.Control:
+        """휴대폰 피드에서 보이는 크기에 가깝게(폭 약 270px) 휴대폰 틀 안에 카드를 보여 준다 — 작은 글자가 읽히는지 확인용."""
+        w = 270
+        brand = (repo.get_brand_kit((S.get("campaign") or {}).get("brand_kit_id")) or {}).get("brand_name") or ""
+        muted = BRAND_COLORS["text_muted"]
+        screen = ft.Column([
+            ft.Row([ft.Text("9:41", size=10, font_family=FONT_SEMIBOLD), ft.Text("▮▮▮ ◔", size=9, color=muted)],
+                   alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+            ft.Row([ft.Container(width=24, height=24, border_radius=12, bgcolor=BRAND_COLORS["primary"]),
+                    ft.Text(brand.replace("주식회사 ", ""), size=11, font_family=FONT_SEMIBOLD, expand=True),
+                    ft.Text("•••", size=11, color=muted)], spacing=6),
+            ft.Image(src=_src(path, w * 2), width=w, height=int(w * ratio), fit=ft.BoxFit.CONTAIN),
+            ft.Row([ft.Icon(ft.Icons.FAVORITE_BORDER, size=18), ft.Icon(ft.Icons.CHAT_BUBBLE_OUTLINE, size=17),
+                    ft.Icon(ft.Icons.SEND_OUTLINED, size=17)], spacing=10),
+        ], spacing=6, tight=True)
+        return ft.Column([
+            ft.Container(content=ft.Container(content=screen, bgcolor="#FFFFFF", border_radius=22, padding=ft.Padding(0, 10, 0, 12)),
+                         bgcolor="#1C1C1E", border_radius=34, padding=10, width=w + 20),
+            ft.Text("휴대폰 피드에서 보이는 크기에 가깝습니다(화면 배율에 따라 조금 다름). 여기서 안 읽히는 글자는 줄이거나 키우세요.",
+                    size=fs(10, scale), color=muted, width=400),
+        ], spacing=6, horizontal_alignment=ft.CrossAxisAlignment.CENTER, width=404)
+
     # ------------------------------------------------------------------ 2단계: 다듬기
     edit_refs: dict = {}
+    live = {"gen": 0}
+    live_lock = threading.Lock()
+    live_sw = ft.Switch(label="고치면 바로 다시 그리기", value=True, scale=0.9)
+
+    def schedule_live(e: ft.Event | None = None) -> None:
+        """② 다듬기 칸을 고치고 0.6초 쉬면 그 카드만 다시 그린다([적용]을 누르지 않아도 왼쪽 그림이 따라옴).
+        카드 한 장은 0.1초 안팎이라 입력을 막지 않는다. 마지막 입력만 그리도록 세대 번호로 앞선 요청은 버린다."""
+        if not live_sw.value or S["sb"] is None or not S["paths"]:
+            return
+        live["gen"] += 1
+        gen = live["gen"]
+
+        def _work() -> None:
+            time.sleep(0.6)
+            if gen != live["gen"]:
+                return
+            with live_lock:
+                if gen != live["gen"] or not edit_refs:
+                    return
+                try:
+                    apply_edits(save_only=True)
+                    i = edit_refs["i"]
+                    S["paths"] = render_one(S["cid"], S["sb"], i)
+                except Exception as exc:  # noqa: BLE001
+                    say(f"❌ 다시 그리지 못했습니다: {exc}", ok=False)
+                    return
+            draw_left()
+            _u(left_box)
+            note = clip_note(S["cid"], i)
+            if note:
+                say(note.strip(), ok=False)
+            elif S.get("live_clip"):
+                say("")                # 고쳐서 더 이상 잘리지 않으면 경고를 거둔다
+            S["live_clip"] = bool(note)
+
+        page.run_thread(_work)
 
     def apply_edits(save_only: bool = False) -> None:
         """지금 보이는 카드 칸의 값을 스토리보드에 넣고 저장합니다(다른 카드로 넘길 때도 잃지 않게)."""
@@ -700,7 +829,7 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
         apply_edits()
         S["sb"].card_slides[S["idx"]].qr_image = path
         save_storyboard(S["cid"], S["sb"])
-        say("✅ QR 이미지를 붙였습니다. [적용]을 누르면 카드에 그려집니다.")
+        say("✅ QR 이미지를 붙였습니다. [지금 다시 그리기]를 누르면 카드에 그려집니다.")
         draw()
 
     def on_clear_qr(e: ft.Event) -> None:
@@ -715,12 +844,15 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
         head = ft.TextField(label="제목 (*강조*로 감싸면 눈에 띕니다)", value=slide.lead_headline, dense=True)
         text = ft.TextField(label="내용 (줄바꿈으로 항목 구분)", value=slide.body_content, multiline=True, min_lines=2, max_lines=6, dense=True)
         take = ft.TextField(label="아래 한 줄", value=slide.takeaway, dense=True)
+        for f in (head, text, take):
+            f.on_change = schedule_live
         edit_refs.clear()
         edit_refs.update({"i": i, "head": head, "text": text, "take": take, "sv": None, "sl": None, "photo": None, "photo_initial": ""})
         extra: list[ft.Control] = []
         if slide.slide_type == "big_number":
             sv = ft.TextField(label="큰 숫자", value=slide.stat_value, width=160, dense=True)
             sl = ft.TextField(label="숫자 설명", value=slide.stat_label, expand=True, dense=True)
+            sv.on_change = sl.on_change = schedule_live
             edit_refs.update({"sv": sv, "sl": sl})
             extra.append(ft.Row([sv, sl], spacing=8))
         if slide.slide_type not in ("big_number", "comparison_table", "event_info"):
@@ -729,6 +861,7 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
             dd = ft.Dropdown(label="사진", dense=True, width=330, value=value,
                              options=[ft.DropdownOption(key="", text="(자동)"), ft.DropdownOption(key="none", text="사진 없음 (글만)")]
                              + [ft.DropdownOption(key=a.id, text=_asset_label(a)) for a in sb.assets])
+            dd.on_select = schedule_live
             edit_refs.update({"photo": dd, "photo_initial": value})
             cur = sb.asset(slide.asset_id)
 
@@ -769,6 +902,7 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
         if slide.slide_type == "call_to_action":
             promo = ft.TextField(label="할인·혜택 배지 (예: 청년 5회기 할인 — 비우면 배지 없음)", value=slide.promo_badge, dense=True)
             qr_cap = ft.TextField(label="QR 옆 안내 문구 (비우면 기본 문구)", value=slide.qr_caption, dense=True)
+            promo.on_change = qr_cap.on_change = schedule_live
             edit_refs.update({"promo": promo, "qr_cap": qr_cap})
             qr_ok = bool(slide.qr_image and os.path.exists(slide.qr_image))
             qr_row = ft.Row([
@@ -794,7 +928,9 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
                        *([ft.FilledButton(f"AI 이미지 {est['count']}장 한꺼번에", icon=ft.Icons.AUTO_AWESOME, on_click=lambda e: confirm_ai(None))]
                          if est["count"] and est["model"] else [])], spacing=8)
         return _section(f"{i + 1}번 카드 다듬기", "②", *warns, head, text, take, *extra,
-                        ft.Row([ft.FilledButton("적용 (이 카드 다시 그리기)", icon=ft.Icons.CHECK, on_click=on_apply)]), ft.Divider(), bulk)
+                        ft.Row([ft.FilledButton("지금 다시 그리기", icon=ft.Icons.REFRESH, on_click=on_apply), live_sw,
+                                ft.Text("켜 두면 고친 뒤 잠깐 쉬면 왼쪽 그림이 바뀝니다", size=fs(10, scale), color=BRAND_COLORS["text_muted"])],
+                               spacing=8, wrap=True), ft.Divider(), bulk)
 
     # ------------------------------------------------------------------ 3단계: 쇼츠
     seconds_dd = ft.Dropdown(label="목표 길이", width=120, dense=True, value=str(outputs.default_shorts_seconds()),
@@ -1024,6 +1160,7 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
             design_dd.value = base_did if base_did in valid_dids else design_templates.DEFAULT_ID
             palette_dd.value = pal_did
             aspect_dd.value = sb.aspect if sb.aspect in CARD_ASPECTS else "4:5"
+            logo_dd.value = sb.brand_elements.logo if sb.brand_elements.logo in ("all", "cover_cta", "none") else "all"
         if S["sb"] is None:
             S["tab"] = "plan"
         sync_type()

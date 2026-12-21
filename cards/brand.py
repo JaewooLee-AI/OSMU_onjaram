@@ -84,6 +84,7 @@ def from_db(kit_id: Optional[int] = None) -> BrandKit:
         sns_handle=f"@{handle}" if handle else "",
         footer_text=kit.get("sub_brand") or "",
         colors=colors,
+        logo_file=kit.get("logo_file") or "",
         core_facts=list(kit.get("core_facts") or []),
     )
 
@@ -98,3 +99,75 @@ def load_kit(brand_id) -> BrandKit:
 
 def active_kit() -> BrandKit:
     return from_db(None)
+
+
+# --- 회사 로고 -------------------------------------------------------------------
+LOGO_MAX = 800      # 카드에는 100~120px로 그리므로 이 정도면 충분(큰 원본을 그대로 두지 않음)
+
+
+def save_logo(src) -> str:
+    """로고 그림(파일 경로 또는 bytes)을 데이터 폴더 brand/에 PNG로 저장하고 회사 정보에 등록합니다. 반환: 파일 이름.
+    공개 저장소에는 넣지 않는 회사 자산이라 데이터 폴더에만 둡니다. 읽을 수 없는 그림이면 ValueError."""
+    import hashlib
+    import io
+
+    from PIL import Image, ImageOps
+
+    raw = src if isinstance(src, (bytes, bytearray)) else open(src, "rb").read()
+    try:
+        with Image.open(io.BytesIO(raw)) as im:
+            logo = ImageOps.exif_transpose(im).convert("RGBA")
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError("로고 그림을 읽을 수 없습니다(PNG·JPG·WEBP를 쓰세요).") from exc
+    box = logo.getbbox()                     # 투명한 가장자리는 잘라 낸다
+    if box:
+        logo = logo.crop(box)
+    logo.thumbnail((LOGO_MAX, LOGO_MAX), Image.LANCZOS)
+    os.makedirs(BRAND_ASSETS_DIR, exist_ok=True)
+    name = f"logo_{hashlib.sha256(raw).hexdigest()[:10]}.png"   # 바꿀 때마다 이름이 달라 그림 캐시 문제가 없다
+    logo.save(os.path.join(BRAND_ASSETS_DIR, name), "PNG")
+    old = repo.get_company_profile().get("logo_file") or ""
+    repo.save_company_profile(logo_file=name)
+    if old and old != name:
+        try:
+            os.remove(os.path.join(BRAND_ASSETS_DIR, old))
+        except OSError:
+            pass
+    return name
+
+
+def clear_logo() -> None:
+    """로고를 빼고 파일을 지웁니다(카드는 로고 없이 예전처럼 그림)."""
+    old = repo.get_company_profile().get("logo_file") or ""
+    repo.save_company_profile(logo_file="")
+    if old:
+        try:
+            os.remove(os.path.join(BRAND_ASSETS_DIR, old))
+        except OSError:
+            pass
+
+
+def logo_image(path: Optional[str], size: int, plate: bool = False):
+    """로고 그림을 size×size 안에 맞춘 RGBA(카드·쇼츠 공용). 없거나 못 읽으면 None.
+    plate: 어두운 바탕·영상 위 — 둘레가 투명한 글자형 로고만 흰 둥근 판을 깐다(원·사각형처럼 꽉 찬 로고는 그대로)."""
+    if not path:
+        return None
+    from PIL import Image, ImageDraw
+
+    try:
+        with Image.open(path) as im:
+            logo = im.convert("RGBA")
+    except Exception:  # noqa: BLE001 — 로고 하나 때문에 카드·쇼츠를 못 만들지 않게
+        return None
+    logo.thumbnail((size, size), Image.LANCZOS)
+    if plate:
+        w, h = logo.size
+        edges = [logo.getpixel(p)[3] for p in ((w // 2, 1), (w // 2, h - 2), (1, h // 2), (w - 2, h // 2))]
+        if min(edges) < 128:
+            pad = max(6, size // 10)
+            board = Image.new("RGBA", (w + pad * 2, h + pad * 2), (0, 0, 0, 0))
+            ImageDraw.Draw(board).rounded_rectangle([0, 0, board.width - 1, board.height - 1], radius=pad * 2,
+                                                    fill=(255, 255, 255, 240))
+            board.paste(logo, (pad, pad), logo)
+            logo = board
+    return logo

@@ -239,7 +239,8 @@ class ShortsRendererService:
                     content = self._typo_content(storyboard, slide_n)
                     kw = dict(series=(getattr(storyboard.brand_elements, "series_label", "") or "").strip(),
                               page=f"{n + 1:02d} / {n_scenes:02d}", last=(n == n_scenes - 1), animated=self.options.text_motion != "none",
-                              progress=(item["start"] / max(0.1, total), item["end"] / max(0.1, total)), motion=kind)
+                              progress=(item["start"] / max(0.1, total), item["end"] / max(0.1, total)), motion=kind,
+                              logo=self._logo() if n == 0 else "")      # 회사 로고는 첫 장면(칩 옆)과 상담 안내 장면만
                     pal = shorts_ed.full_palette(design)
                     try:
                         res = await asyncio.to_thread(shorts_typo.render_segment, seg, content, pal, m_use, n_frames, **kw)
@@ -283,7 +284,8 @@ class ShortsRendererService:
                                                        seg, work_dir, f"{n:02d}", already_shown=(idx in shown_cards) or not text_motion,
                                                        pauses=await asyncio.to_thread(shorts_ed.detect_pauses, item.get("audio") or ""),
                                                        progress=(item["start"] / max(0.1, total), item["end"] / max(0.1, total)),
-                                                       page=f"{n + 1:02d} / {n_scenes:02d}", layout=self.options.video_layout)
+                                                       page=f"{n + 1:02d} / {n_scenes:02d}", layout=self.options.video_layout,
+                                                       logo=self._logo() if n == 0 else "")   # 로고는 첫 장면 머리줄과 상담 안내 패널만
                     except shorts_ed.FullSceneError as ex:
                         self.last_warnings.append(f"{n + 1}번째 장면을 영상 중심 모양으로 만들지 못해({ex}) 카드 모양으로 만들었습니다.")
                         media = None
@@ -640,10 +642,17 @@ class ShortsRendererService:
                 self.last_warnings.append(f"{int(tag) + 1}번째 장면의 사진 칸 움직임을 넣지 못해 정지 사진으로 만들었습니다.")
         await self._run(build(False), "에디토리얼 쇼츠 장면 생성 실패")
 
+    def _logo(self) -> str:
+        """쇼츠에 그릴 회사 로고 경로. 로고가 없거나 카드 묶음에서 '넣지 않음'(BrandElements.logo="none")이면 빈 문자열.
+        쇼츠는 늘 첫 장면·상담 안내 장면에만 넣으므로 all·cover_cta는 같다."""
+        if self.elements is not None and getattr(self.elements, "logo", "all") == "none":
+            return ""
+        return getattr(self.kit, "logo_path", None) or ""
+
     async def _full_scene_segment(self, design, storyboard, slide, scene: ShortsScene, media, motion: str, frames: int, t0: float,
                                   speech: float, out: str, work_dir: str, tag: str, already_shown: bool = False,
                                   pauses: Optional[List[float]] = None, progress: Optional[Tuple[float, float]] = None,
-                                  page: str = "", layout: str = "full") -> None:
+                                  page: str = "", layout: str = "full", logo: str = "") -> None:
         """영상 위주 장면 하나 → `frames`장짜리 H.264 조각. layout:
         band — 위 띠(시리즈 칩·쪽 번호·큰 제목) + 가운데 영상 창(영상 전체가 보이게 맞추고 같은 영상을 흐리게 키운 배경을 깔음) + 아래 띠(큰 자막.
                정보 장면은 자막 대신 내용 패널).
@@ -666,12 +675,12 @@ class ShortsRendererService:
             is_info = shorts_ed.panel_count(slide, items0) > 0
             plan = shorts_ed.band_plan(work_dir, tag, pal, W, H, self.ED_SAFE_TOP, series, page,
                                        T.KICKERS.get(slide.slide_type, ""), slide.lead_headline,
-                                       "" if is_info else (slide.takeaway or ""), lower_h, size)
+                                       "" if is_info else (slide.takeaway or ""), lower_h, size, logo=logo)
             scrim, tp, tx, ty = plan["static"], plan["title"], 0, plan["title_y"]
             win_h, region_top, region_bot = plan["win_h"], plan["lower_y"], plan["lower_y"] + lower_h
             cap_y = plan["lower_y"] - 6
         else:
-            scrim = shorts_ed.scrim_png(os.path.join(work_dir, f"scrim_{tag}.png"), pal, W, H, self.ED_SAFE_TOP, series, page)
+            scrim = shorts_ed.scrim_png(os.path.join(work_dir, f"scrim_{tag}.png"), pal, W, H, self.ED_SAFE_TOP, series, page, logo=logo)
             tp, tx, ty = shorts_ed.full_title_png(os.path.join(work_dir, f"ftitle_{tag}.png"), slide.lead_headline, pal, W, self.ED_SAFE_TOP)
             win_h, region_top, region_bot = H, None, None
             cap_y = H - shorts_ed.FULL_BOTTOM_SAFE - shorts_ed.CAPTION_H
@@ -684,7 +693,8 @@ class ShortsRendererService:
             phone, address = self._cta_contact(storyboard, slide)
         # 전체 화면 모양도 정보 장면은 자막을 빼고 패널을 맨 아래(자막 자리)에 둔다 — 같은 글이 두 번 나오지 않고 영상 가운데를 가리지 않는다
         p_bottom = region_bot if band else H - shorts_ed.FULL_BOTTOM_SAFE - shorts_ed.PROGRESS_H - 14
-        panels = shorts_ed.panel_layers(slide, items, pal, W, p_bottom, work_dir, tag, phone, address, top=region_top)
+        cta_logo = self._logo() if slide.slide_type == "call_to_action" else ""
+        panels = shorts_ed.panel_layers(slide, items, pal, W, p_bottom, work_dir, tag, phone, address, top=region_top, logo=cta_logo)
         listy = bool(panels) and slide.slide_type in shorts_ed.LIST_PANEL_TYPES
         # 목록·안내 줄: 처음부터 모든 항목을 차분한 모양으로 보여 주고, 지금 읽는 항목만 강조 모양을 그 위에 얹는다
         dim_all = (shorts_ed.merge_layers(os.path.join(work_dir, f"pdim_{tag}.png"),
@@ -854,7 +864,10 @@ class ShortsRendererService:
         phone = address = ""
         if slide.slide_type == "call_to_action":
             phone, address = self._cta_contact(storyboard, slide)
-        return shorts_typo.content_of(slide, T.KICKERS.get(slide.slide_type, ""), phone, address)
+        content = shorts_typo.content_of(slide, T.KICKERS.get(slide.slide_type, ""), phone, address)
+        if slide.slide_type == "call_to_action":
+            content.logo = self._logo()
+        return content
 
     ED_SAFE_TOP = T.SPACE["shorts_safe_top"]      # 에디토리얼 9:16: 위쪽 UI(채널명·검색) 가림 영역
     ED_SAFE_BOTTOM = T.SPACE["shorts_safe_bottom"]   # 아래쪽 UI(설명·버튼) 가림 영역

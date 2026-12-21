@@ -64,7 +64,7 @@ BRAND_KIT_FIELDS = (
 )
 # 킷을 복제할 때 옮기는 값 — 이름만 빼고 전부.
 _KIT_COPY_FIELDS = tuple(f for f in BRAND_KIT_FIELDS if f != "name")
-COMPANY_FIELDS = _COMPANY_COLUMNS + ("phone", "email", "address")
+COMPANY_FIELDS = _COMPANY_COLUMNS + ("phone", "email", "address", "logo_file")
 APP_SETTINGS_FIELDS = _APP_SETTINGS_COLUMNS + (
     "naver_keywords_enabled", "show_legacy_designs", "image_resolution", "image_style_ref_path",
 )

@@ -32,7 +32,7 @@ class MediaAsset(BaseModel):
 
 class BrandElements(BaseModel):
     """콘텐츠마다 고르는 브랜드 요소 (브랜드 킷 값을 어디에 보일지)"""
-    logo: str = Field(default="all", description="all(모든 카드) | cover_cta(표지·마지막) | none")
+    logo: str = Field(default="all", description="all(디자인이 정한 자리 모두) | cover_cta(표지·상담 안내만) | none")
     show_homepage: bool = True
     show_phone: bool = True
     show_sns: bool = False

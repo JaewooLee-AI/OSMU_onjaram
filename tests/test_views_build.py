@@ -500,13 +500,35 @@ def test_studio_view_flow_make_edit_apply_and_script(populated, tmp_path, monkey
     find(root, "카드 만들기")[0].on_click(None)
     c = repo.get_campaign(cid)
     assert c["card_storyboard"] and c["card_export_dir"] and os.path.exists(os.path.join(c["card_export_dir"], "slide_01.png"))
-    # 다듬기: 제목을 고치고 [적용] → 저장·다시 그리기
-    edit = find(root, "적용 (이 카드 다시 그리기)")
+    # 다듬기: 제목을 고치고 [지금 다시 그리기] → 저장·다시 그리기
+    edit = find(root, "지금 다시 그리기")
     assert edit, "② 다듬기 구역이 보여야 합니다"
     heads = [f for f in _collect(root, ft.TextField) if (f.label or "").startswith("제목")]
     heads[0].value = "고친 제목입니다"
     edit[0].on_click(None)
     assert repo.get_campaign(cid)["card_storyboard"]["card_slides"][0]["lead_headline"] == "고친 제목입니다"
+    # 고치면 바로 다시 그리기: 버튼 없이 입력만으로 저장되고 그 카드가 새로 그려진다
+    before = repo.get_campaign(cid)["card_export_dir"]
+    heads = [f for f in _collect(root, ft.TextField) if (f.label or "").startswith("제목")]
+    heads[0].value = "입력만으로 바뀐 제목"
+    heads[0].on_change(None)
+    c = repo.get_campaign(cid)
+    assert c["card_storyboard"]["card_slides"][0]["lead_headline"] == "입력만으로 바뀐 제목"
+    assert c["card_export_dir"] != before and os.path.exists(os.path.join(c["card_export_dir"], "slide_01.png"))
+    # 휴대폰 크기로 보기 스위치
+    phone = next(x for x in _collect(root, ft.Switch) if "휴대폰" in (x.label or ""))
+    phone.value = True
+    phone.on_change(type("E", (), {"control": phone})())
+    assert any("휴대폰 피드" in (t.value or "") for t in _collect(root, ft.Text))
+    # 미리보기·디자인 비교: 이 글의 내용으로 그리고 다른 디자인을 나란히 — 글의 카드는 바꾸지 않는다
+    monkeypatch.setattr(card_studio, "CONTENT_PREVIEW_DIR", str(tmp_path / "cpv"))
+    saved = repo.get_campaign(cid)["card_storyboard"]
+    find(root, "미리보기·디자인 비교")[0].on_click(None)
+    dlg = shown[-1]
+    texts = [t.value or "" for t in _collect(dlg, ft.Text)]
+    assert any("이 글의 내용" in t for t in texts) and any("다른 디자인과 비교" in t for t in texts)
+    assert len(_collect(dlg, ft.Image)) >= 6
+    assert repo.get_campaign(cid)["card_storyboard"] == saved
     # 쇼츠 대본
     find(root, "카드에서 대본 만들기")[0].on_click(None)
     assert repo.get_campaign(cid)["card_storyboard"]["shorts_scenes"]

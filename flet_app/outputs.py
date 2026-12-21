@@ -99,19 +99,25 @@ def has_ai_planner() -> bool:
     return any(r.get("is_active") for r in repo.list_llm_settings()) and repo.resolve_slot_model("text") is not None
 
 
+def source_text(campaign: dict, source: Optional[str] = None) -> str:
+    """카드 원고: `source`가 있으면 그것, 없으면 블로그 본문(앞에 글 제목 — 표지 제목이 되게), 그것도 없으면 메모."""
+    text = (source or campaign.get("content") or campaign.get("memo") or "").strip()
+    if not source and (campaign.get("content") or "").strip() and (campaign.get("title") or "").strip():
+        text = f"{campaign['title'].strip()}\n{text}"
+    return text
+
+
 def plan_for_campaign(campaign_id: str, type_id: Optional[str] = None, design_id: Optional[str] = None,
                       one_card: bool = False, use_ai: Optional[bool] = None, image_mode: Optional[str] = None,
                       source: Optional[str] = None, count: Optional[int] = None,
-                      aspect: Optional[str] = None):
+                      aspect: Optional[str] = None, logo: Optional[str] = None):
     """원고 → 카드 기획 → 글에 저장. 반환: (스토리보드, 보고서).
     원고는 `source`가 있으면 그것, 없으면 블로그 본문, 그것도 없으면 메모입니다. 종류·디자인·이미지 모드를 주지 않으면
     이미 기획한 카드의 설정을, 그것도 없으면 기본값을 씁니다."""
     from flet_app.views.card_studio import _assets_of, load_storyboard, save_storyboard, sync_assets
 
     campaign = repo.get_campaign(campaign_id) or {}
-    text = (source or campaign.get("content") or campaign.get("memo") or "").strip()
-    if not source and (campaign.get("content") or "").strip() and (campaign.get("title") or "").strip():
-        text = f"{campaign['title'].strip()}\n{text}"   # 블로그 본문으로 만들 때는 글 제목이 표지 제목이 되게
+    text = source_text(campaign, source)
     if not text:
         raise ValueError("카드·쇼츠를 만들 원고가 없습니다. 메모를 입력하거나 블로그도 함께 만드세요.")
     if use_ai is None:
@@ -126,6 +132,7 @@ def plan_for_campaign(campaign_id: str, type_id: Optional[str] = None, design_id
             image_mode=image_mode or (old.image_mode if old else "own_first"),
         )
     sb.aspect = aspect or (old.aspect if old else "4:5")
+    sb.brand_elements.logo = logo or (old.brand_elements.logo if old else "all")     # 회사 로고 넣기(LOGO_MODES)
     sync_assets(sb, campaign)
     save_storyboard(campaign_id, sb)
     return sb, report

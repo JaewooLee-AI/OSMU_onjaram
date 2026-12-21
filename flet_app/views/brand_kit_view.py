@@ -304,6 +304,61 @@ def _build_screen(page: ft.Page, state: AppState, render) -> ft.Control:
     existing = repo.get_brand_kit(kit_id)
     kit_name = existing.get("name") or ""
 
+    # --- 회사 로고 (카드 표지·상담 안내·리포트 위 띠) ------------------------------
+    # wrap 줄에는 expand 자식을 두면 화면이 회색으로 깨진다(Flutter Wrap 안의 Flexible) — 폭을 정해 둔다
+    logo_row = ft.Row(spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER, wrap=True)
+    logo_status = ft.Text("", size=fs(11, scale), color=BRAND_COLORS["text_muted"])
+
+    def render_logo() -> None:
+        from cards import brand as card_brand
+        from flet_app.image_src import b64_src
+
+        path = card_brand.from_db(None).logo_path
+        thumb: ft.Control = (ft.Image(src=b64_src(path, 160) or "", width=72, height=72, fit=ft.BoxFit.CONTAIN)
+                             if path else ft.Container(width=72, height=72, border_radius=36, bgcolor=SURFACE["border"],
+                                                       alignment=ft.Alignment.CENTER,
+                                                       content=ft.Text("없음", size=fs(10, scale), color=BRAND_COLORS["text_muted"])))
+        logo_row.controls = [
+            thumb,
+            ft.OutlinedButton("로고 바꾸기" if path else "로고 올리기", icon=ft.Icons.UPLOAD_FILE, on_click=on_pick_logo),
+            *([ft.TextButton("로고 빼기", on_click=on_clear_logo)] if path else []),
+            ft.Column([ft.Text("카드뉴스 표지 왼쪽 위·상담 안내 카드·전문·신뢰(리포트) 위 띠에 들어갑니다. "
+                               "투명 배경 PNG나 원형 로고를 권장합니다(이 PC 데이터 폴더에만 저장).",
+                               size=fs(11, scale), color=BRAND_COLORS["text_muted"]), logo_status], spacing=2, width=520),
+        ]
+        try:
+            logo_row.update()
+        except RuntimeError:        # 화면에 붙기 전(처음 그릴 때)
+            pass
+
+    async def on_pick_logo(e: ft.Event) -> None:
+        from cards import brand as card_brand
+
+        files = await ft.FilePicker().pick_files(allow_multiple=False, with_data=True, file_type=ft.FilePickerFileType.CUSTOM,
+                                                 allowed_extensions=["png", "jpg", "jpeg", "webp"])
+        if not files:
+            return
+        f = files[0]
+        try:
+            card_brand.save_logo(f.bytes if f.bytes else f.path)
+            logo_status.value = "✅ 로고를 저장했습니다. 카드를 다시 그리면 들어갑니다."
+        except (ValueError, OSError) as exc:
+            logo_status.value = f"❌ {exc}"
+        render_logo()
+
+    def on_clear_logo(e: ft.Event) -> None:
+        from cards import brand as card_brand
+
+        def go() -> None:
+            card_brand.clear_logo()
+            logo_status.value = "로고를 뺐습니다. 카드는 로고 없이 그립니다."
+            render_logo()
+
+        confirm(page, "로고 빼기", "회사 로고를 빼고 파일을 지울까요? 이미 그린 카드 그림은 그대로이고, 다시 그릴 때부터 로고가 빠집니다.",
+                go, ok_label="로고 빼기")
+
+    render_logo()
+
     # --- 기업 · 채널 ---------------------------------------------------------
     brand_name = ft.TextField(label="기업명", value=existing.get("brand_name") or "", expand=True)
     sub_brand = ft.TextField(label="브랜드명", value=existing.get("sub_brand") or "", expand=True)
@@ -696,6 +751,8 @@ def _build_screen(page: ft.Page, state: AppState, render) -> ft.Control:
                     ft.Text("회사 공통 (모든 킷에 적용)", size=fs(18, scale), font_family=FONT_BOLD, weight=ft.FontWeight.BOLD)], spacing=6),
             ft.Text("브랜드 컬러", font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD),
             palette_row(scale=scale),
+            ft.Text("회사 로고", font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD),
+            logo_row,
             ft.Text("기업 · 채널", font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD),
             ft.Row([brand_name, sub_brand]),
             ft.Row([homepage, naver_blog_id, instagram_handle]),

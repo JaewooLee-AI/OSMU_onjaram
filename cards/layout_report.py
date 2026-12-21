@@ -83,9 +83,17 @@ class ReportLayoutMixin:
         tag = T.COPY["band_tag_shorts" if getattr(self, "ED_SHORTS", False) else "band_tag"]
         tf = display_font(20, tag)
         tw = int(tf.getlength(tag)) + 24
+        logo = self._logo_rgba(ctx, h - 18, plate=True)
+        if logo is not None:                    # 회사 로고가 있으면 임시 문구 칩 대신 로고
+            img = getattr(self, "_rp_img", None)
+            if img is not None:
+                img.paste(logo, (P, cy - logo.height // 2), logo)
+                tag, tw = "", logo.width
+        elif ctx.kit.logo_path:                 # 로고는 있지만 이 카드에는 넣지 않게 함(표지·상담 안내만) — 임시 문구도 넣지 않는다
+            tag = ""
         if tag:
             draw.rounded_rectangle([P, cy - 18, P + tw, cy + 18], radius=4, fill=gold)
-        else:
+        elif logo is None:
             tw = -18
         draw.text((P + tw / 2, cy), tag, font=tf, fill=on_color(gold), anchor="mm")
 
@@ -140,11 +148,10 @@ class ReportLayoutMixin:
         """프리미엄 인장(금색 테두리 + 체크)."""
         if fill:
             draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=fill)
-        draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=color, width=max(2, int(r / 9)))
-        ri = r * 0.78
-        draw.ellipse([cx - ri, cy - ri, cx + ri, cy + ri], outline=color, width=max(1, int(r / 20)))
+        # 가는 테두리 두 겹은 휴대폰에서 흐려 보여서 색을 채운 원 + 흰 체크로(굵고 또렷하게)
+        draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=color)
         if check:
-            _draw_check_mark(draw, cx, cy, r * 0.9, color)
+            _draw_check_mark(draw, cx, cy, r * 1.05, on_color(color))
 
     def _rp_paragraph(self, draw, text_lines: List[str], box, color: str, start: int, minimum: int = 26,
                       weight: str = "regular", measure: bool = False) -> int:
@@ -198,7 +205,7 @@ class ReportLayoutMixin:
         col = int((168 if roomy else 144) * min(1.1, self._rp_fs))
         tw = (x1 - x0) - col
         parts = [split_item_head_desc(it) for it in items]
-        size = min(54 if roomy else 40, int((50 if roomy else 38) * ctx.body_scale * self._rp_fs))
+        size = min(60 if roomy else 42, int((56 if roomy else 40) * ctx.body_scale * self._rp_fs))
         while True:
             hf, df = display_font(size, " ".join(items)), korean_font(max(20, int(size * 0.74)), "regular")
             hl, dl = int(text_height(hf) * 1.28), int(text_height(df) * 1.38)
@@ -211,6 +218,12 @@ class ReportLayoutMixin:
                 break
             size -= 2
 
+        if not getattr(self, "ED_SHORTS", False):
+            # 줄 높이를 글자에 맞춰 줄이고 목록을 남는 자리 가운데로 — 줄 사이가 너무 벌어지지 않게
+            need = max(len(wrap_text_px(h, hf, tw)[:3]) * hl + ((len(wrap_text_px(d, df, tw)[:3]) * dl + 6) if d else 0)
+                       for h, d in parts)
+            row_h = min(row_h, max(110, need + 112))
+            y = y0 + max(0, ((y1 - y0) - row_h * n) // 2)
         gold = k.get("gold", T.GOLD)
         draw.line([x0, y, x1, y], fill=k["rule"], width=3)
         for i, (head, desc) in enumerate(parts):
@@ -319,12 +332,12 @@ class ReportLayoutMixin:
         draw.line([P, y, W - P, y], fill=k["line"], width=2)
         ends = ctx.index == 0 or ctx.index >= ctx.total - 1
         left = ctx.kit.brand_name or ""
-        right, r_weight, r_fill, r_size = "", "medium", k["muted"], 26
+        right, r_weight, r_fill, r_size = "", "semibold", k["text"], 28
         if ends and ctx.el.show_phone and ctx.kit.phone and not getattr(ctx, "cta_hero", False):
-            right, r_weight, r_fill, r_size = f"{T.COPY['phone_prefix_report']} {ctx.kit.phone}", "bold", k["ink"], 27
+            right, r_weight, r_fill, r_size = f"{T.COPY['phone_prefix_report']} {ctx.kit.phone}", "bold", k["ink"], 29
         elif not ends and not getattr(self, "ED_SHORTS", False):
             right = T.COPY["next"]
-        _draw_footer_row(draw, P, W, y + 46, left, right, k["muted"], r_fill,
+        _draw_footer_row(draw, P, W, y + 46, left, right, k["text"], r_fill,
                          left_weight="semibold", right_weight=r_weight, right_size=r_size)
 
     # --- 본체 ----------------------------------------------------------------
@@ -347,11 +360,12 @@ class ReportLayoutMixin:
         series = (getattr(ctx.el, "series_label", "") or "").strip()
         last = ctx.index >= ctx.total - 1
         # 브랜드 이름은 바닥글에 있으므로 위 띠에는 시리즈 이름만(없으면 비움)
+        self._rp_img = img                  # 위 띠에 로고를 붙일 때 쓴다
         y = self._rp_band(draw, ctx, k, series)
         is_shorts = getattr(self, "ED_SHORTS", False)
         if t == "cover" and (not is_shorts or photo is None):
             # 표지 전용 화면: 네이비 띠 아래로 사진을 가득 깔고 큰 제목(쇼츠는 사진이 없을 때만)
-            self._hero_cover(img, ctx, k, photo, y, P, 10, label=series or T.COPY["cover_label"], page_tag=False)
+            self._hero_cover(img, ctx, k, photo, y, P, 10, label="" if series else T.COPY["cover_label"], page_tag=False)   # 시리즈 이름은 위 띠에 이미 있다
             return img
         y += 38
         # 쇼츠는 요약 띠·바닥글을 그리지 않고(자막이 그 자리를 맡는다) 내용 칸을 자막 바로 위까지 쓴다
@@ -368,7 +382,8 @@ class ReportLayoutMixin:
             ph = int(Hc * 0.50)
             self._rp_photo(img, photo, (P, y, W - P, y + ph), radius=10, border_color=k.get("gold", k["line"]))
             y = y + ph + 32
-            y = self._rp_kicker(draw, k, y, series or T.COPY["cover_label"])
+            if not series:                   # 시리즈 이름은 위 띠에 이미 있다 — 두 번 쓰지 않는다
+                y = self._rp_kicker(draw, k, y, T.COPY["cover_label"])
             y = self._rp_title(draw, ctx, k, y, int(T.TYPE["shorts_cover_title"] * self._rp_fs), int((content_bottom - y) * 0.62)) + 20
             if body and content_bottom - y > 56:
                 self._rp_paragraph(draw, [" ".join(body)], (P, y, W - P, content_bottom),

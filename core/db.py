@@ -90,6 +90,8 @@ create table if not exists company_profile (
     phone               text,
     email               text,
     address             text,
+    -- 회사 로고 그림 파일 이름(데이터 폴더 brand/ 안). 카드 표지·상담 안내·리포트 위 띠에 그린다.
+    logo_file           text,
     blacklist_map       text not null default '{}',
     guardrail_enabled   integer not null default 1,
     updated_at          text not null default (datetime('now'))
@@ -500,6 +502,7 @@ _ADDED_COLUMNS = {
         "phone": "text",
         "email": "text",
         "address": "text",
+        "logo_file": "text",
     },
     "usage_log": {
         "campaign_id": "text",

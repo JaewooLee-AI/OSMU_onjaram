@@ -59,6 +59,11 @@ class DesignTemplate(BaseModel):
         return f"{self.style_prompt.strip()} {NO_TEXT_RULE}".strip() if self.style_prompt.strip() else ""
 
 
+# 온자람 로고(두 사람+잎, 잎 초록 #45984A·크림 #FBECC5)에서 만든 카드 기본 배색 — 2026-12-21 사용자가 '로고 배색 A안'을
+# 에디토리얼(공감·회복) 기본으로 정함. 로고 초록은 흰 바탕 대비 3.6:1이라 포인트(secondary)에만, 글자·진한 면은 #2E6B33.
+# 예전 세이지 모양은 배색 '세이지 그린(@sage)'으로 그대로 고를 수 있다. 리포트(전문·신뢰)는 네이비 유지.
+LOGO_COLORS = {"primary": "#2E6B33", "secondary": "#45984A", "accent": "#E07A5F", "background": "#FDF8EC", "dark_bg": "#1E4523"}
+
 BUILTINS: List[DesignTemplate] = [
     DesignTemplate(id="onjaram-warm", name="온자람 · 공감·회복 (세이지 + 크림, 세리프 제목)", builtin=True, layout="oj", variant="warm", radius=32,
                    heading_font="gowunbatang", ratio=[2, 5, 3],
@@ -73,19 +78,19 @@ BUILTINS: List[DesignTemplate] = [
                    description="Stitch 시안 1안을 옮긴 모양. 위에 시리즈 라벨과 쪽 번호, 코랄 머리말, 왼쪽 정렬 제목(강조어 코랄), "
                                "둥근 사진 칸과 그 아래 본문, 흰 칸에 한 줄씩 담은 체크·단계 목록, 색 띠 안의 요약 한 줄. "
                                "세이지·코랄·크림만 쓰고 연락처는 표지·마지막 카드에만 둡니다.",
-                   colors={"primary": "#35593F", "secondary": "#4A7C59", "accent": "#E07A5F", "background": "#FAF8F5"}),
+                   colors={k: v for k, v in LOGO_COLORS.items() if k != "dark_bg"}),
     DesignTemplate(id="editorial-dark", name="온자람 에디토리얼 · 어두운 배경", builtin=True, layout="ed", variant="dark", radius=32,
                    image_aspect="16:9",
                    description="에디토리얼 구성을 진초록 바탕에 흰 글자로. 사진·영상이 돋보이고 저녁·차분한 주제에 어울립니다.",
-                   colors={"primary": "#35593F", "secondary": "#4A7C59", "accent": "#E07A5F", "background": "#FAF8F5", "dark_bg": "#26372C"}),
+                   colors=dict(LOGO_COLORS)),
     DesignTemplate(id="editorial-serif", name="온자람 에디토리얼 · 세리프 제목 (고운바탕)", builtin=True, layout="ed", radius=32,
                    image_aspect="16:9", heading_font="gowunbatang",
                    description="에디토리얼 구성에 제목만 세리프(고운바탕). 칼럼·마음노트처럼 차분하게 읽히는 글에 어울립니다.",
-                   colors={"primary": "#35593F", "secondary": "#4A7C59", "accent": "#E07A5F", "background": "#FAF8F5"}),
+                   colors={k: v for k, v in LOGO_COLORS.items() if k != "dark_bg"}),
     DesignTemplate(id="editorial-photo", name="온자람 에디토리얼 · 큰 사진", builtin=True, layout="ed", variant="photo", radius=32,
                    image_aspect="4:3",
                    description="에디토리얼 구성에서 표지·본문 사진을 크게. 현장 후기처럼 사진이 주인공인 글에 어울립니다.",
-                   colors={"primary": "#35593F", "secondary": "#4A7C59", "accent": "#E07A5F", "background": "#FAF8F5"}),
+                   colors={k: v for k, v in LOGO_COLORS.items() if k != "dark_bg"}),
     DesignTemplate(id="report", name="온자람 신뢰 리포트 (Stitch 시안 · 네이비 띠·번호 표·인장 체크)", builtin=True, layout="rp", radius=10,
                    image_aspect="16:9",
                    description="'전문·신뢰' 트랙(기관·학교·EAP 안내)용. 위 네이비 띠에 시리즈 라벨과 쪽 번호, 가는 선으로 나눈 제목, "
@@ -189,6 +194,9 @@ def list_all() -> List[DesignTemplate]:
 # (진한 계열 #35593F·#26372C·#1C2F47·#1F2F40 은 브랜드 색을 어둡게 한 파생색 — 문서에 없는 값이니 필요하면 조정)
 # dark_bg는 3단 어두운 배경 디자인의 바탕색입니다.
 BRAND_PALETTES: Dict[str, dict] = {
+    # 로고(인스타그램 프로필 원형 로고)의 잎 초록 #45984A·크림 #FBECC5에서 만든 배색(2026-12-21 사용자가 A안 선택).
+    # 로고 초록은 흰 바탕 대비 3.6:1이라 큰 면·배지에만, 글자·진한 면은 어둡게 한 #2E6B33(6.4:1).
+    "logo": {"name": "로고 배색 (잎 초록·크림)", "colors": dict(LOGO_COLORS)},
     "sage": {"name": "세이지 그린 (자람·회복)", "colors": {
         "primary": "#35593F", "secondary": "#4A7C59", "accent": "#E07A5F", "background": "#FAF8F5", "dark_bg": "#26372C"}},
     "navy": {"name": "트러스트 네이비 (전문·신뢰)", "colors": {
