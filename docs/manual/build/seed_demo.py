@@ -67,7 +67,17 @@ repo.update_campaign(
     instagram_caption="한 해의 끝, 어깨에 힘이 들어가 있진 않나요?\n오늘은 숨을 길게 내쉬고, 해낸 일 하나를 적어 보세요.",
     instagram_hashtags=["#마음돌봄", "#온자람", "#연말"],
     guardrail_report={"compliance_pass": True, "score": 94, "strengths": ["보편 심리교육 내용으로 썼습니다"],
-                      "related_posts": [{"title": "시험 앞둔 마음 다독이기", "date": "2026-10-13"}]},
+                      "related_posts": [{"title": "시험 앞둔 마음 다독이기", "date": "2026-10-13"}],
+                      # 웹 검색 자료 보강 결과 예시 — 2026-12-11 실제 구글 검색(grounding)에서 나온 검색어·출처
+                      "web_research": {"used": True, "ok": True, "model": "gemini-3.8-flash", "at": "2026-12-11T13:51",
+                                       "queries": ["연말 우울증 홀리데이 블루 정신건강 대처", "직장인 번아웃 통계 최근 한국",
+                                                   "국가정신건강정보포털 번아웃 대처법"],
+                                       "sources": [{"title": "ncmh.go.kr", "url": "https://www.ncmh.go.kr/ncmh/main.do"},
+                                                   {"title": "mentalhealth.go.kr", "url": "https://www.mentalhealth.go.kr/portal/bbs/bbsDetail.do?bbsId=BBSINIT_2&nttId=314"},
+                                                   {"title": "nct.go.kr", "url": "https://www.nct.go.kr/distMental/rating/rating01_2_4.do"},
+                                                   {"title": "najumh.go.kr", "url": "https://www.najumh.go.kr/board/boardView.do?bn=newsList&bno=4322&menu_cd=04_05&pageIndex=1&seq=4322"},
+                                                   {"title": "bokjiro.go.kr", "url": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00005567"}],
+                                       "brief": "(예시)"}},
 )
 
 b = repo.insert_campaign(source_type="manual", status="awaiting_media", memo="학부모 대상 '아이 마음 읽기' 교육 안내")
@@ -80,7 +90,11 @@ repo.update_campaign(
 
 c = repo.insert_campaign(source_type="manual", status="awaiting_media",
                          memo="직장인 스트레스 관리 특강 후기 — 참여 기관 이름은 빼고, 실습(호흡·감정 기록) 위주로")
-repo.update_campaign(c["id"], brand_kit_id=b2b, post_type="review", title="")
+repo.update_campaign(c["id"], brand_kit_id=b2b, post_type="review", title="", web_research=True)
+
+# 웹 검색 스위치는 Google 키가 있어야 켜진다 — 설명서 화면용 표시 값(실제 키가 아님, 호출하지 않음)
+from core.crypto_utils import encrypt_api_key
+repo.upsert_llm_setting("google", "gemini-3.8-flash", encrypt_api_key("manual-demo-not-a-real-key"))
 
 d = repo.insert_campaign(source_type="manual", status="awaiting_media", memo="불면 — 잠들기 전 습관")
 repo.update_campaign(
