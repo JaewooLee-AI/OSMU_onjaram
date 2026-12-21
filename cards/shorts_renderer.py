@@ -38,6 +38,14 @@ class ShortsOptions:
     media_overrides: Optional[Dict[int, Any]] = None  # (에디토리얼) {장면 인덱스: shorts_ed.SceneMedia} — 사진 칸에 이미지 두 장·영상 클립 등을 직접 지정
 
 
+def _in_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+        return True
+    except RuntimeError:
+        return False
+
+
 class ShortsRendererService:
     """쇼츠/릴스 (9:16, 1080x1920) 비디오 렌더링 서비스
 
@@ -641,6 +649,55 @@ class ShortsRendererService:
                 logging.getLogger(__name__).warning(f"{ex} → 정지 사진으로 다시 만듦")
                 self.last_warnings.append(f"{int(tag) + 1}번째 장면의 사진 칸 움직임을 넣지 못해 정지 사진으로 만들었습니다.")
         await self._run(build(False), "에디토리얼 쇼츠 장면 생성 실패")
+
+    def preview_stills(self, storyboard: EditableStoryboard, out_dir: str, options: Optional[ShortsOptions] = None) -> List[Tuple[str, str]]:
+        """음성·영상을 만들지 않고 장면마다 '글자가 다 나온' 화면 한 장을 그린다(스튜디오 ③ 장면 미리보기, 비용 없음).
+        글자 중심 모양 기준. 비교표 장면은 카드 모양이라 그 카드 그림으로 대신한다. 반환: [(PNG 경로, 이름)]."""
+        from cards import design_templates
+        from cards.card_renderer import CardNewsRendererService
+
+        scenes = [s for s in storyboard.shorts_scenes if (s.narration_script or "").strip()]
+        if not scenes:
+            raise ValueError("쇼츠 대본이 없습니다. 먼저 대본을 만드세요.")
+        self.options = options or ShortsOptions()
+        try:
+            self.kit = bk.load_kit(storyboard.brand_id) if storyboard.brand_id else bk.active_kit()
+        except (OSError, ValueError):
+            self.kit = bk.active_kit()
+        self.elements = storyboard.brand_elements
+        design = design_templates.get(storyboard.design_id)
+        if not design_templates.native_shorts(design.layout):
+            raise ValueError("장면 미리보기는 온자람 디자인(에디토리얼·리포트)에서만 됩니다.")
+        os.makedirs(out_dir, exist_ok=True)
+        pal = shorts_ed.full_palette(design)
+        series = (getattr(storyboard.brand_elements, "series_label", "") or "").strip()
+        n_scenes = len(scenes)
+        durs = [max(3.0, len(sc.narration_script or "") / 7.0) for sc in scenes]     # 대략 초당 7자(음성을 만들지 않으므로 어림)
+        ov = self.options.media_overrides or {}
+        explicit = {k: ((k in ov and ov[k].usable()) or bool(getattr(sc, "asset_id", None) and storyboard.asset(sc.asset_id) is not None
+                                                            and storyboard.asset(sc.asset_id).kind == "video"))
+                    for k, sc in enumerate(scenes)}
+        auto = shorts_ed.auto_video_media(storyboard, durs, explicit, 1.0)
+        out: List[Tuple[str, str]] = []
+        for n, sc in enumerate(scenes):
+            slide = self._slide_of(storyboard, sc)
+            png = os.path.join(out_dir, f"scene_{n + 1:02d}.png")
+            label = f"{n + 1}. {sc.narration_script.strip()[:24]}…"
+            if not shorts_ed.uses_full(slide.slide_type):
+                frames = CardNewsRendererService(export_dir=out_dir)
+                one = storyboard.model_copy(update={"aspect": "9:16"})
+                idx = storyboard.card_slides.index(slide)
+                card = asyncio.run(frames.render_slide(one, idx)) if not _in_loop() else None
+                if card:
+                    out.append((card, label + " (카드 모양)"))
+                continue
+            media = auto.get(n) or shorts_ed.media_for(storyboard, sc, slide, ov, n)
+            if media is not None and not media.usable():
+                media = None
+            shorts_typo.still_png(png, self._typo_content(storyboard, slide), pal, media, series=series,
+                                  page=f"{n + 1:02d} / {n_scenes:02d}", logo=self._logo() if n == 0 else "")
+            out.append((png, label))
+        return out
 
     def _logo(self) -> str:
         """쇼츠에 그릴 회사 로고 경로. 로고가 없거나 카드 묶음에서 '넣지 않음'(BrandElements.logo="none")이면 빈 문자열.

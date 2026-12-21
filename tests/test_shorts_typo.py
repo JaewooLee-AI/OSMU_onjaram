@@ -183,3 +183,22 @@ def test_video_ends_on_the_finished_last_screen_and_holds_it(tmp_path, layout):
     held = _frame(mp4, dur - END_HOLD + 0.3)
     box = (0, 0, 1080, shorts_typo.BAR_Y - 10)              # 진행 막대는 끝까지 움직이므로 뺀다
     assert _changed(held, final, box) < 500, "끝 화면이 마지막까지 그대로여야 합니다"
+
+
+def test_scene_preview_stills_without_voice_or_video(tmp_path):
+    """③ 장면 미리보기: 음성·영상 없이 장면마다 9:16 화면 한 장(빠르게). 로고는 첫 장면에만 넘어간다."""
+    import time
+    from PIL import Image
+    from cards.shorts_renderer import ShortsRendererService
+    from test_shorts_ed import _sb
+    sb = _sb(tmp_path)
+    sb.design_id = "editorial"
+    t0 = time.time()
+    stills = ShortsRendererService(export_dir=str(tmp_path / "o")).preview_stills(sb, str(tmp_path / "pv"))
+    assert len(stills) == len([s for s in sb.shorts_scenes if s.narration_script.strip()])
+    assert all(Image.open(p).size == (1080, 1920) for p, _ in stills)
+    assert time.time() - t0 < 20
+    sb.design_id = "onjaram-warm"                     # 이전 디자인은 쇼츠 전용 화면이 없어 미리보기도 안내
+    import pytest
+    with pytest.raises(ValueError):
+        ShortsRendererService(export_dir=str(tmp_path / "o2")).preview_stills(sb, str(tmp_path / "pv2"))

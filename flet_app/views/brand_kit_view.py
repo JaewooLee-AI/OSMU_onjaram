@@ -322,8 +322,9 @@ def _build_screen(page: ft.Page, state: AppState, render) -> ft.Control:
             thumb,
             ft.OutlinedButton("로고 바꾸기" if path else "로고 올리기", icon=ft.Icons.UPLOAD_FILE, on_click=on_pick_logo),
             *([ft.TextButton("로고 빼기", on_click=on_clear_logo)] if path else []),
-            ft.Column([ft.Text("카드뉴스 표지 왼쪽 위·상담 안내 카드·전문·신뢰(리포트) 위 띠에 들어갑니다. "
-                               "투명 배경 PNG나 원형 로고를 권장합니다(이 PC 데이터 폴더에만 저장).",
+            ft.Column([ft.Text("카드뉴스 표지 왼쪽 위·상담 안내 카드·전문·신뢰(리포트) 위 띠, 쇼츠 첫 장면·상담 안내 장면에 들어갑니다 "
+                               "(글마다 스튜디오 ①의 '회사 로고'에서 끌 수 있음). 투명 배경 PNG나 원형 로고, 가로세로 500px 이상을 권장합니다"
+                               "(이 PC 데이터 폴더에만 저장 — 다른 PC에는 📦 데이터 옮기기 '회사'로).",
                                size=fs(11, scale), color=BRAND_COLORS["text_muted"]), logo_status], spacing=2, width=520),
         ]
         try:
@@ -345,6 +346,22 @@ def _build_screen(page: ft.Page, state: AppState, render) -> ft.Control:
         except (ValueError, OSError) as exc:
             logo_status.value = f"❌ {exc}"
         render_logo()
+
+    def card_palette_row() -> ft.Control:
+        """카드·쇼츠가 실제로 쓰는 기본 색(로고에서 뽑은 배색). 위 '브랜드 컬러'는 앱 화면과 브랜드 문서의 색이라 다를 수 있어 따로 보여 준다."""
+        from cards import design_templates as dt
+        names = {"primary": "진한 초록 (제목·면)", "secondary": "로고 초록 (포인트)", "accent": "코랄 (강조)",
+                 "background": "옅은 크림 (바탕)", "dark_bg": "어두운 바탕"}
+        sw = [ft.Column([ft.Container(width=40, height=40, bgcolor=dt.LOGO_COLORS[k], border_radius=8,
+                                      border=ft.Border.all(1, SURFACE["border"])),
+                         ft.Text(label, size=fs(10, scale)),
+                         ft.Text(dt.LOGO_COLORS[k], size=fs(10, scale), color=BRAND_COLORS["text_muted"])],
+                        horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=2)
+              for k, label in names.items() if k in dt.LOGO_COLORS]
+        note = ft.Text("온자람 에디토리얼 카드와 쇼츠의 기본 색입니다(로고의 잎 초록·크림에서). 전문·신뢰(리포트) 디자인은 네이비를 씁니다. "
+                       "글마다 카드·쇼츠 스튜디오 ①의 '배색'에서 다른 색(세이지 그린·네이비 등)으로 바꿀 수 있습니다.",
+                       size=fs(11, scale), color=BRAND_COLORS["text_muted"], width=520)
+        return ft.Row([*sw, note], spacing=14, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER)
 
     def on_clear_logo(e: ft.Event) -> None:
         from cards import brand as card_brand
@@ -751,6 +768,8 @@ def _build_screen(page: ft.Page, state: AppState, render) -> ft.Control:
                     ft.Text("회사 공통 (모든 킷에 적용)", size=fs(18, scale), font_family=FONT_BOLD, weight=ft.FontWeight.BOLD)], spacing=6),
             ft.Text("브랜드 컬러", font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD),
             palette_row(scale=scale),
+            ft.Text("카드뉴스·쇼츠 기본 배색 (로고 배색)", font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD),
+            card_palette_row(),
             ft.Text("회사 로고", font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD),
             logo_row,
             ft.Text("기업 · 채널", font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD),

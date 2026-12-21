@@ -770,3 +770,29 @@ def render_segment(out: str, content: Content, pal: dict, media, frames: int, *,
         if isinstance(source, VideoSource):
             source.close()
     return {"arrangement": arr, "trimmed": scene.trimmed}
+
+
+def still_png(path: str, content: Content, pal: dict, media, *, series: str = "", page: str = "", logo: str = "",
+              seconds: float = 4.0) -> str:
+    """장면의 '다 나온' 화면 한 장(음성·인코딩 없음) — 스튜디오 쇼츠 장면 미리보기용.
+    동영상은 그 장면이 시작하는 곳의 한 장면(정지 사진)으로 대신한다."""
+    frames = max(2, int(seconds * FPS))
+    if media is not None and getattr(media, "kind", "") == "video":
+        raw = ffmpeg_tools.extract_frame(media.paths[0], getattr(media, "clip_start", 0.0) or 0.0)
+        media = None
+        if raw:
+            tmp = path + ".src.png"
+            with open(tmp, "wb") as f:
+                f.write(raw)
+            from cards.shorts_ed import SceneMedia
+            media = SceneMedia("image", [tmp])
+    size = media_size(media)
+    arr = arrangement(media, size)
+    scene = TypoScene(content, pal, arr, size, series, page, frames, True, True, (0.0, 1.0), logo)
+    mf = None
+    if arr != "none":
+        source = make_source(media, scene.media_box(), frames, "none")
+        mf = source.frame(frames - 1)
+    scene.frame(frames - 1, mf).convert("RGB").save(path)
+    return path
+

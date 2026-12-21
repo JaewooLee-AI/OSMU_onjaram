@@ -93,10 +93,39 @@ def _llm_ready(monkeypatch):
 def test_plan_rule_based_without_llm():
     sb, report = plan_cards(SOURCE, "info_summary", use_llm=False, count=5)
     assert report["engine"] == "rule-based"
-    assert [s.slide_type for s in sb.card_slides] == ["cover", "numbered", "numbered", "numbered", "call_to_action"]
+    # 장수(5)를 직접 골랐는데 소절이 모자라면 문장을 카드마다 고르게 나눠 모든 카드를 채운다(빈 카드·같은 문장 되풀이 없음)
+    assert len(sb.card_slides) == 5 and sb.card_slides[0].slide_type == "cover" and sb.card_slides[-1].slide_type == "call_to_action"
+    assert all(c.lead_headline for c in sb.card_slides)
+    for c in sb.card_slides[1:-1]:
+        assert c.lead_headline not in c.body_content.splitlines()
+    assert not any("비어 있습니다" in w for w in report["warnings"])
+    # 장수를 고르지 않으면 '1. 2. 3.' 줄은 한 장의 목록으로(바로 앞 문장이 제목)
+    sb2, _ = plan_cards(SOURCE, "info_summary", use_llm=False)
+    listed = next(c for c in sb2.card_slides if c.slide_type == "numbered")
+    assert listed.lead_headline == "마음이 보내는 신호일 수 있어요." and listed.body_content.splitlines() == [
+        "같은 시간에 눕기", "잠들기 전 화면 멀리하기", "따뜻한 차 한 잔 마시기"]
     cta = sb.card_slides[-1]
     assert "055-255-1365" in cta.body_content and "onjaram@naver.com" in cta.body_content  # 연락처는 킷 값
     assert sb.card_format == "info_summary" and sb.design_id == "editorial"
+
+
+BLOG = ("연말에 몸이 굳는다면\n안녕하세요, 마음성장파트너 주식회사 온자람입니다.\n\n한 해의 끝자락이 다가오면 마음이 바빠집니다. 어깨에 힘이 들어갑니다.\n"
+        "[IMAGE: 2026/a.jpg]\n## 1. 긴장은 애쓰고 있다는 신호입니다\n긴장은 자연스러운 반응입니다. 잘 해내고 싶은 마음이 클수록 부담도 커집니다.\n"
+        "## 2. 오늘 해 볼 수 있는 작은 실천\n첫째, 숨을 길게 내쉽니다.\n둘째, 잠들기 전 화면을 멀리합니다.\n셋째, 해낸 일 하나를 적습니다.\n"
+        "## 3. 혼자 버겁다면\n가까운 사람과 이야기를 나누는 것도 좋은 방법입니다.")
+
+
+def test_rule_based_plan_follows_blog_headings_and_keeps_ordinals_together():
+    """블로그 본문(## 소제목)은 소제목이 카드 제목, '첫째·둘째·셋째'는 한 목록 카드에(말머리는 떼고)."""
+    sb, _ = plan_cards(BLOG, "empathy_story", use_llm=False)
+    by_head = {c.lead_headline: c for c in sb.card_slides}
+    practice = by_head["오늘 해 볼 수 있는 작은 실천"]
+    assert practice.slide_type in ("checklist", "steps", "numbered")
+    assert practice.body_content.splitlines() == ["숨을 길게 내쉽니다.", "잠들기 전 화면을 멀리합니다.", "해낸 일 하나를 적습니다."]
+    assert "긴장은 애쓰고 있다는 신호입니다" in by_head and sb.card_slides[0].lead_headline == "연말에 몸이 굳는다면"
+    for c in sb.card_slides[1:-1]:
+        assert c.lead_headline and c.lead_headline not in c.body_content.splitlines()
+        assert not c.body_content.startswith("첫째") and "둘째" not in c.lead_headline
 
 
 def test_plan_llm_forces_structure_blacklist_and_fixed_cta(monkeypatch):

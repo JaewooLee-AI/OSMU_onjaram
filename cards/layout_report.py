@@ -421,6 +421,29 @@ class ReportLayoutMixin:
         elif t == "big_number" and ctx.slide.stat_value and body and not is_shorts:
             self._fit_big_number(draw, ctx, k, body, box, lambda b: self._rp_rows(draw, ctx, k, body, b, "number"),
                                  self._rp_fs, k["ink"])
+        elif t == "big_number" and ctx.slide.stat_value and not is_shorts:
+            # 큰 숫자만 있는 카드(리포트): 상자 없이 숫자를 크게 왼쪽 정렬, 아래 코랄 선·설명 — 에디토리얼의 '절정 카드'와 같은 원칙
+            value = ctx.slide.stat_value
+            bw, bh = box[2] - box[0], box[3] - box[1]
+            size = int(min(300, bh * 0.45) * self._rp_fs)
+            while display_font(size, value).getlength(value) > bw * 0.95 and size > 60:
+                size -= 6
+            vf = display_font(size, value)
+            vh = int(text_height(vf) * 1.05)
+            lf, lines = (self._fit_lines(ctx.slide.stat_label, bw, int(48 * self._rp_fs), 26, 2, "bold")
+                         if ctx.slide.stat_label else (None, []))
+            llh = int(text_height(lf) * 1.3) if lf else 0
+            total = vh + (36 + 6 + 32 + llh * len(lines) if lines else 0)
+            top = box[1] + max(0, (bh - total) * 2 // 5)
+            self._ed_note(stat=(int(box[0]), int(top), int(box[2]), int(top + vh)))
+            draw.text((box[0], top), value, font=vf, fill=k["ink"])
+            if lines:
+                ly = top + vh + 36
+                draw.line([box[0], ly, box[0] + 200, ly], fill=k["accent"], width=6)
+                ly += 38
+                for line in lines:
+                    draw.text((box[0], ly), line, font=lf, fill=k["text"])
+                    ly += llh
         elif t == "big_number" and ctx.slide.stat_value:
             draw.rounded_rectangle(box, radius=10, fill=k["panel"], outline=k["line"], width=2)
             self._ed_note(stat=tuple(int(v) for v in box))
@@ -439,9 +462,9 @@ class ReportLayoutMixin:
                     ly += int(text_height(lf) * 1.3)
         elif t == "comparison_table" and all(normalize_table(ctx.slide.comparison_table)):
             header, rows = normalize_table(ctx.slide.comparison_table)
-            draw.rounded_rectangle(box, radius=10, fill=k["panel"], outline=k["line"], width=2)
-            self._draw_table(draw, header, rows, (box[0] + 20, box[1] + 20, box[2] - 20, box[3] - 20), ctx,
-                             start=46, stretch=True, pal=self._table_palette(ctx, k))
+            # 바깥 상자 없이 표가 영역을 채운다(전에는 상자 안 표 위아래가 크게 비었음) — 행이 적으면 글자·줄 높이를 키움
+            self._draw_table(draw, header, rows, (box[0], box[1] + 10, box[2], box[3] - 10), ctx,
+                             start=46, stretch=True, pal=self._table_palette(ctx, k), grow=64, extra_max=110)
         elif photo is not None and not is_shorts:
             self._fit_body_photo(img, draw, ctx, k, photo, body, box, self._rp_paragraph,
                                  lambda im, ph, b, radius: self._rp_photo(im, ph, b, radius=radius), 10, self._rp_fs)

@@ -453,8 +453,13 @@ def test_list_scene_shows_every_item_from_the_start_and_moves_the_highlight(tmp_
     late = _grab(mp4, t0 + scene.duration_seconds - 0.5, tmp_path / "l.png")
     assert dim_text(start) > 300, "장면 시작에 아래 항목까지 모두 보여야 합니다"
     assert lit_y(late) is not None
-    first = _grab(mp4, t0 + scene.duration_seconds * 0.35, tmp_path / "f.png")
-    assert lit_y(first) is not None and lit_y(late) > lit_y(first) + 60    # 강조가 아래 항목으로 옮겨 갔다
+    # 강조가 아래 항목으로 옮겨 갔다 — 첫 항목을 읽는 시각은 제목 길이에 따라 달라서 몇 군데를 본다
+    ys = []
+    for k, frac in enumerate((0.3, 0.4, 0.5, 0.6)):
+        y = lit_y(_grab(mp4, t0 + scene.duration_seconds * frac, tmp_path / f"f{k}.png"))
+        if y is not None:
+            ys.append(y)
+    assert ys and lit_y(late) > min(ys) + 60, (ys, lit_y(late))
 
 
 # --- 영상 전체 화면 모양: 가로 영상은 제목 바로 아래로, 그 아래에 카드의 요약·본문 패널 ----------------------------------

@@ -100,39 +100,189 @@ def _split_source(source: str) -> List[str]:
     return parts
 
 
-def _rule_based(source: str, sequence: List[dict]) -> Dict[str, Any]:
-    """AI 없이 원고 문장을 장 구성에 나눠 담는다(문장을 새로 쓰지 않고 그대로 배분)."""
-    sentences = _split_source(source) or ["(원고를 입력하세요)"]
-    slides, cursor = [], 1  # 첫 문장은 표지 제목
-    title = sentences[0]
+_ORDINAL_RE = re.compile(r"^\s*(?:첫째|둘째|셋째|넷째|다섯째|여섯째|첫 번째|두 번째|세 번째|네 번째|다섯 번째)\s*[,，:]?\s*")
+_HEADING_RE = re.compile(r"^\s*#{1,6}\s*(?:\d+[.)]\s*)?(.+?)\s*$")
+LIST_KINDS = ("steps", "checklist", "numbered")
+SKIP = {"_skip": True}      # 규칙 기반: 담을 원고가 없어 이 장을 만들지 않음(장 구성과 자리를 맞추려고 빈 자리로 남김)
+
+
+_LIST_LINE_RE = re.compile(r"^\s*(?:\d+[.)]|[-•·*]\s|첫째|둘째|셋째|넷째|다섯째)")
+
+
+def _sections(source: str) -> List[Tuple[str, List[str], bool]]:
+    """원고 → [(소제목 또는 '', 문장들)]. 블로그 본문의 ## 소제목으로 나누고, '1. ·- ·첫째'로 시작하는 줄이 이어지면
+    한 묶음(목록)으로 따로 둔다 — 목록 바로 앞 문장이 있으면 그 문장이 목록의 제목이 된다."""
+    out: List[List] = [["", [], False]]           # [소제목, 문장들, 목록 묶음인지]
+    for line in (source or "").replace("\\n", "\n").splitlines():
+        m = _HEADING_RE.match(line)
+        if m and line.lstrip().startswith("#"):
+            out.append([" ".join(_split_source(m.group(1))), [], False])
+            continue
+        parts = _split_source(line)
+        if not parts:
+            continue
+        is_item = bool(_LIST_LINE_RE.match(line))
+        cur = out[-1]
+        if is_item and not cur[2]:
+            if cur[0] and not cur[1]:                 # 소제목 바로 아래 목록: 그 소제목이 목록 제목
+                cur[2] = True
+            else:
+                head = cur[1].pop() if len(cur[1]) >= 2 else ""
+                out.append([head, [], True])
+        elif not is_item and cur[2]:
+            out.append(["", [], False])
+        out[-1][1].extend(parts)
+    return [(h, ss, is_list) for h, ss, is_list in out if h or ss]
+
+
+def _clean_item(sentence: str) -> str:
+    """목록 항목에서는 번호 칸이 차례를 보여 주므로 '첫째,' 같은 말머리를 뗀다."""
+    return _ORDINAL_RE.sub("", sentence).strip() or sentence
+
+
+def _short(text: str, limit: int = 48) -> str:
+    """제목이 너무 길면 낱말 경계에서 자른다(낱말 중간에서 끊지 않음)."""
+    text = text.strip()
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(" ", 1)[0]
+    return (cut if len(cut) >= limit // 2 else text[:limit]).rstrip(",. ")
+
+
+def _rule_by_sections(title: str, sections: List[Tuple[str, List[str], bool]], sequence: List[dict]) -> List[Dict[str, Any]]:
+    """소제목이 있는 원고: 소제목 = 카드 제목, 그 아래 문장 = 본문·목록 항목. 같은 문장이 제목과 본문에 두 번 나오지 않고,
+    '첫째·둘째…'처럼 이어지는 문장은 한 카드에 함께 담는다."""
+    units = []
+    for head, ss, is_list in sections:
+        if not ss and not head:
+            continue
+        if not head:                                   # 도입부: 첫 문장이 제목, 나머지가 본문
+            if ss and ss[0].strip() == title.strip():
+                ss = ss[1:]
+            if not ss:
+                continue
+            head, ss = ss[0], ss[1:]
+        units.append({"head": head, "lines": ss, "used": False,
+                      "ordinal": len(ss) if is_list else sum(1 for x in ss if _ORDINAL_RE.match(x))})
+    slides: List[Dict[str, Any]] = []
+
+    def take(pred=None):
+        pool = [u for u in units if not u["used"] and (pred is None or pred(u))]
+        if not pool:
+            return None
+        pool[0]["used"] = True
+        return pool[0]
+
     for slot in sequence:
         kind = slot["archetype"]
         if kind == "cover":
             slides.append({"slide_type": "cover", "lead_headline": title, "body_content": "", "takeaway": ""})
         elif kind == "call_to_action":
             slides.append({"slide_type": "call_to_action", "lead_headline": "혼자 해결하기 어렵다면", "body_content": "", "takeaway": ""})
+        elif kind in LIST_KINDS:
+            # 목록 카드에는 '첫째·둘째'로 이어지는 소절을 먼저, 없으면 문장이 2개 이상인 소절을
+            u = (take(lambda u: u["ordinal"] >= 2) or take(lambda u: len(u["lines"]) >= 2) or take())
+            if u is None:
+                slides.append(SKIP)
+                continue
+            if len(u["lines"]) < 2:                     # 한 문장뿐인 소절을 항목 하나짜리 목록으로 만들지 않고 글 카드로
+                slides.append({"slide_type": "body", "lead_headline": _short(u["head"]), "body_content": "\n".join(u["lines"]), "takeaway": ""})
+                continue
+            items = [_clean_item(x) for x in u["lines"]][:5]
+            slides.append({"slide_type": kind, "lead_headline": _short(u["head"]), "body_content": "\n".join(items), "takeaway": ""})
+        elif kind == "big_number":
+            u = take(lambda u: any(_NUM_RE.search(x) for x in [u["head"]] + u["lines"]))
+            if u is None:
+                slides.append(SKIP)
+                continue
+            found = next(x for x in [u["head"]] + u["lines"] if _NUM_RE.search(x))
+            num = _NUM_RE.search(found)
+            slides.append({"slide_type": "big_number", "lead_headline": _short(u["head"]), "body_content": "",
+                           "stat_value": num.group(0), "stat_label": _short(found, 30), "takeaway": ""})
+        else:
+            u = take(lambda u: u["ordinal"] < 2) or take()
+            if u is None:
+                slides.append(SKIP)
+                continue
+            lines = u["lines"][:3]
+            if u["ordinal"] >= 2:
+                lines = u["lines"][:4]                  # 차례로 이어지는 문장은 갈라 놓지 않는다
+            slides.append({"slide_type": kind, "lead_headline": _short(u["head"]), "body_content": "\n".join(lines), "takeaway": ""})
+    return slides
+
+
+def _rule_based(source: str, sequence: List[dict], fill: bool = False) -> Dict[str, Any]:
+    """AI 없이 원고 문장을 장 구성에 나눠 담는다(문장을 새로 쓰지 않고 그대로 배분).
+    ## 소제목이 있는 원고(블로그 본문)는 소제목 단위로, 없으면 문장 단위로 나눈다."""
+    sentences = _split_source(source) or ["(원고를 입력하세요)"]
+    title = sentences[0]
+    sections = _sections(source)
+    if len(sections) >= 2 and len(sequence) > 1:
+        slides = _rule_by_sections(title, sections, sequence)
+        # 장수를 직접 골랐는데 소제목 단위로는 카드가 모자라면(빈 자리) 문장 단위로 고르게 나눠 모든 카드를 채운다
+        short = fill and any(x.get("_skip") for x in slides)
+        if not short and sum(1 for x in slides if x.get("slide_type") not in (None, "cover", "call_to_action")):
+            return {"title": title, "slides": slides, "sns_caption": "", "hashtags": []}
+    slides, cursor = [], 1  # 첫 문장은 표지 제목
+    content = [n for n, sl in enumerate(sequence) if sl["archetype"] not in ("cover", "call_to_action", "single")]
+    # 카드마다 문장 수를 미리 정한다: 목록 카드는 제목+항목 2개(3문장), 그 밖은 1문장부터 — 남는 문장은 목록 4·글 2까지 돌아가며 더함.
+    # 문장이 모자라면 목록을 2문장으로 줄인다(앞 카드가 다 가져가 뒤 카드가 비거나, 목록이 항목 하나가 되지 않게)
+    avail = max(0, len(sentences) - 1)
+    is_list = {n: sequence[n]["archetype"] in LIST_KINDS for n in content}
+    plan = {n: (3 if is_list[n] else 1) for n in content}
+    for n in content:
+        if sum(plan.values()) > avail and is_list[n]:
+            plan[n] = 2
+    caps = {n: (4 if is_list[n] else 2) for n in content}
+    while sum(plan.values()) < avail and any(plan[n] < caps[n] for n in content):
+        for n in content:
+            if sum(plan.values()) < avail and plan[n] < caps[n]:
+                plan[n] += 1
+
+    def share(n: int, cap: int) -> int:
+        return max(1, min(cap, plan.get(n, 1)))
+
+    for n_slot, slot in enumerate(sequence):
+        kind = slot["archetype"]
+        if kind == "cover":
+            slides.append({"slide_type": "cover", "lead_headline": title, "body_content": "", "takeaway": ""})
+        elif kind == "call_to_action":
+            slides.append({"slide_type": "call_to_action", "lead_headline": "혼자 해결하기 어렵다면", "body_content": "", "takeaway": ""})
         elif cursor >= len(sentences) and len(slides) > 1 and kind != "single":
-            continue   # 원고 문장을 다 썼으면 같은 문장을 되풀이하는 카드를 만들지 않는다(장수가 줄어듦)
-        elif kind in ("steps", "checklist", "numbered"):
-            chunk = sentences[cursor:cursor + 4] or sentences[-1:]
+            slides.append(SKIP)   # 원고 문장을 다 썼으면 같은 문장을 되풀이하는 카드를 만들지 않는다(장수가 줄어듦)
+        elif kind in LIST_KINDS:
+            chunk = sentences[cursor:cursor + share(n_slot, 4)] or sentences[-1:]
             cursor += len(chunk)
-            slides.append({"slide_type": kind, "lead_headline": chunk[0][:28], "body_content": "\n".join(chunk), "takeaway": "",
-                           "badge": f"{len(slides):02d}" if kind == "numbered" else ""})
+            # 3문장 이상이면 첫 문장은 제목으로만(항목에 같은 문장을 다시 쓰지 않음)
+            if len(chunk) < 3:                          # 항목 하나짜리 목록을 만들지 않고 글 카드로(제목 + 본문)
+                slides.append({"slide_type": "body", "lead_headline": _short(chunk[0]), "body_content": "\n".join(chunk[1:]), "takeaway": ""})
+                continue
+            items = chunk[1:]
+            slides.append({"slide_type": kind, "lead_headline": _short(chunk[0]), "body_content": "\n".join(_clean_item(x) for x in items),
+                           "takeaway": ""})
         elif kind == "big_number":
             found = next((s for s in sentences[cursor:] if _NUM_RE.search(s)), sentences[min(cursor, len(sentences) - 1)])
             cursor = min(cursor + 1, len(sentences))
             num = _NUM_RE.search(found)
-            slides.append({"slide_type": "big_number", "lead_headline": found[:28], "body_content": "",
-                           "stat_value": num.group(0) if num else "", "stat_label": found[:30], "takeaway": ""})
+            slides.append({"slide_type": "big_number", "lead_headline": _short(found), "body_content": "",
+                           "stat_value": num.group(0) if num else "", "stat_label": _short(found, 30), "takeaway": ""})
         elif kind == "single" and len(sequence) == 1:
             # 카드 한 장 요약: 첫 문장 = 제목, 다음 한두 문장 = 핵심, 그다음 문장 = 마무리 한 줄
             body = sentences[1:3]
-            slides.append({"slide_type": "single", "lead_headline": title[:40], "body_content": "\n".join(body),
+            slides.append({"slide_type": "single", "lead_headline": _short(title, 40), "body_content": "\n".join(body),
                            "takeaway": sentences[3] if len(sentences) > 3 else ""})
         else:
-            chunk = sentences[cursor:cursor + 2] or sentences[-1:]
+            chunk = sentences[cursor:cursor + share(n_slot, 2)] or sentences[-1:]
+            # '첫째, …'로 시작하는 문장이 이어지면 갈라 놓지 않고 한 카드에(제목은 그 앞 문장이 없으므로 첫 항목)
+            if _ORDINAL_RE.match(chunk[0]):
+                run = [sentences[cursor]]
+                j = cursor + 1
+                while j < len(sentences) and _ORDINAL_RE.match(sentences[j]) and len(run) < 4:
+                    run.append(sentences[j])
+                    j += 1
+                chunk = run
             cursor += len(chunk)
-            slides.append({"slide_type": kind, "lead_headline": chunk[0][:28], "body_content": "\n".join(chunk[1:] or chunk), "takeaway": ""})
+            slides.append({"slide_type": kind, "lead_headline": _short(chunk[0]), "body_content": "\n".join(chunk[1:]), "takeaway": ""})
     return {"title": title, "slides": slides, "sns_caption": "", "hashtags": []}
 
 
@@ -186,13 +336,28 @@ def plan_cards(
         except Exception as exc:  # noqa: BLE001 — AI가 없거나 실패해도 규칙 기반으로 계속한다
             report["warnings"].append(f"AI 기획을 쓰지 못해 규칙 기반으로 만들었습니다: {exc}")
             data = None
+    chosen = bool(count) and count != len(card_types.expand_sequence(pack, None))   # 기본 장수 그대로면 고른 것으로 보지 않음
     if data is None:
-        data = _rule_based(source_text, sequence)
+        data = _rule_based(source_text, sequence, fill=chosen)
 
     raw_slides = [s for s in (data.get("slides") or []) if isinstance(s, dict)]
+    rule = report["engine"] == "rule-based"
+    pairs = [(slot, dict(raw_slides[i]) if i < len(raw_slides) else {}) for i, slot in enumerate(sequence)]
+    if rule:
+        # 규칙 기반은 장 구성과 같은 자리에 카드를 낸다. 원고가 모자라 비운 자리(SKIP)는 장수를 고르지 않았으면 빼고,
+        # 장수를 직접 골랐으면 그 장수를 지키되 빈 카드로 두고 알린다(같은 문장을 되풀이하지 않음)
+        empty = sum(1 for _s, raw in pairs if raw.get("_skip"))
+        if not chosen:
+            pairs = [(slot, raw) for slot, raw in pairs if not raw.get("_skip")]
+        elif empty:
+            pairs = [(slot, {} if raw.get("_skip") else raw) for slot, raw in pairs]
+            report["warnings"].append(f"원고 문장이 모자라 {empty}장은 비어 있습니다 — ② 다듬기에서 채우거나 장수를 줄이세요(AI 기획을 켜면 채워 줍니다).")
     slides: List[CardSlide] = []
-    for i, slot in enumerate(sequence):
-        raw = dict(raw_slides[i]) if i < len(raw_slides) else {}
+    for i, (slot, raw) in enumerate(pairs):
+        kind = slot["archetype"]
+        if rule and raw.get("slide_type") == "body" and kind in LIST_KINDS:
+            kind = "body"                          # 한 문장뿐인 소절은 목록 대신 글 카드(규칙 기반만)
+        slot = dict(slot, archetype=kind)
         raw["slide_type"] = slot["archetype"]      # 종류의 장 구성이 원형을 정한다(AI가 바꾸지 못함)
         if slot["archetype"] == "call_to_action":
             disclaimer = pack.get("disclaimer", "")

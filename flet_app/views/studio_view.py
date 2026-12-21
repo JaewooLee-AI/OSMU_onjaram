@@ -567,7 +567,7 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
         banner: list[ft.Control] = []
         if stale and paths:
             banner = [ft.Container(
-                content=ft.Row([ft.Text(f"⚠️ 고친 뒤 다시 그리지 않은 카드가 {len(stale)}장 있습니다 — 그림이 옛 모습입니다.",
+                content=ft.Row([ft.Text(f"⚠️ 그린 뒤 바뀐 카드가 {len(stale)}장 있습니다(글·디자인 색·로고·연락처) — 그림이 옛 모습입니다.",
                                         size=fs(11, scale), color="#8A6D3B", expand=True),
                                 ft.FilledButton("모두 다시 그리기", on_click=lambda e: redraw_all())], spacing=8),
                 bgcolor="#FFF6E5", padding=8, border_radius=8)]
@@ -1044,6 +1044,40 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
             actions=[ft.TextButton("취소", on_click=lambda e: page.pop_dialog()), ft.FilledButton("만들기", on_click=go)],
         ))
 
+    def on_scene_preview(e: ft.Event) -> None:
+        """③ 장면 미리보기: 음성·영상을 만들지 않고 장면마다 글자가 다 나온 화면 한 장(비용 없음, 몇 초)."""
+        apply_scenes(mark_fresh=False)
+        say("⏳ 장면 미리보기를 그리는 중…")
+
+        def _work() -> None:
+            import shutil as _sh
+            from cards.shorts_renderer import ShortsOptions, ShortsRendererService
+            out_dir = os.path.join(preview.PREVIEW_DIR, "shorts", S["cid"])
+            _sh.rmtree(out_dir, ignore_errors=True)
+            try:
+                stills = ShortsRendererService(export_dir=out_dir).preview_stills(
+                    S["sb"], out_dir, ShortsOptions(frame_style="tri", video_layout=layout_dd.value or "typo"))
+            except Exception as exc:  # noqa: BLE001
+                say(f"❌ 장면 미리보기를 만들지 못했습니다: {exc}", ok=False)
+                return
+            say("")
+            typo_note = ("" if (layout_dd.value or "typo") == "typo" else
+                         " 지금 고른 쇼츠 모양과 달리 '글자 중심' 모양으로 보여 줍니다(영상 띠·영상 전체 화면은 영상을 만들어 확인하세요).")
+            cells = [ft.Column([ft.Image(src=_src(p_, 400), width=200, height=356, fit=ft.BoxFit.CONTAIN, border_radius=6),
+                                ft.Text(label, size=fs(10, scale), width=200, max_lines=2, overflow=ft.TextOverflow.ELLIPSIS)],
+                               spacing=2) for p_, label in stills]
+            page.show_dialog(ft.AlertDialog(
+                title=ft.Text(f"쇼츠 장면 미리보기 — {len(stills)}장면"),
+                content=ft.Container(width=900, content=ft.Column([
+                    ft.Text("음성·영상을 만들지 않고 장면마다 글자가 다 나온 화면을 그렸습니다(비용 없음). 실제 영상에서는 글자가 차례로 나타나고 "
+                            "사진·동영상이 움직이며, 동영상은 그 장면의 한 장면(정지)으로 보여 줍니다." + typo_note,
+                            size=fs(11, scale), color=BRAND_COLORS["text_muted"]),
+                    ft.Row(cells, spacing=12, scroll=ft.ScrollMode.AUTO)], tight=True, spacing=10)),
+                actions=[ft.TextButton("닫기", on_click=lambda e: page.pop_dialog())],
+            ))
+
+        page.run_thread(_work)
+
     def section_c() -> ft.Control:
         sb = S["sb"]
         scene_refs.clear()
@@ -1093,7 +1127,9 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
             items += collapsible(f"대본 {len(sb.shorts_scenes)}장면 보기·고치기 (장면별 사진·동영상)", ft.Column(rows, spacing=6), button=True)
             items.append(ft.Text("🔊 " + describe_voice_estimate(estimate_voice(sb)), size=fs(11, scale)))
             current = (repo.get_campaign(S["cid"]) or {}).get("shorts_video_path")
-            btns = [ft.FilledButton("쇼츠 영상 만들기", icon=ft.Icons.MOVIE, on_click=on_video, disabled=not ffmpeg_tools.available())]
+            btns = [ft.OutlinedButton("장면 미리보기 (비용 없음)", icon=ft.Icons.PREVIEW, on_click=on_scene_preview, disabled=not can_layout,
+                                      tooltip="음성·영상을 만들지 않고 장면마다 글자가 다 나온 화면을 봅니다."),
+                    ft.FilledButton("쇼츠 영상 만들기", icon=ft.Icons.MOVIE, on_click=on_video, disabled=not ffmpeg_tools.available())]
             if current and os.path.exists(current):
                 btns.append(ft.OutlinedButton("영상 폴더 열기", icon=ft.Icons.FOLDER_OPEN, on_click=lambda e: open_folder(os.path.dirname(current))))
             items.append(ft.Row(btns, spacing=8, wrap=True))

@@ -480,14 +480,23 @@ class EditorialLayoutMixin:
             draw.rectangle([x0, y + 10, x0 + 6, y + row_h - 10], fill=gold)
 
             bx, cy = x0 + 24, y + row_h // 2
+            # 어두운 바탕의 둘째 항목부터는 바탕과 비슷한 색 칸이 거의 안 보여서, 밝은 테두리 칸 + 밝은 표시로
+            hollow = k["dark"] and i > 0
+            badge_box = [bx, cy - badge_sz // 2, bx + badge_sz, cy + badge_sz // 2]
             if mode == "check":
-                chk_bg = (k["accent"] if i == 0 else k["navy"]) if not k["dark"] else (gold if i == 0 else k["soft"])
-                draw.rounded_rectangle([bx, cy - badge_sz // 2, bx + badge_sz, cy + badge_sz // 2], radius=self._r(8), fill=chk_bg)
+                chk_bg = (k["accent"] if i == 0 else k["navy"]) if not k["dark"] else gold
+                if hollow:
+                    draw.rounded_rectangle(badge_box, radius=self._r(8), outline=T.IVORY, width=3)
+                else:
+                    draw.rounded_rectangle(badge_box, radius=self._r(8), fill=chk_bg)
                 _draw_check_mark(draw, bx + badge_sz / 2, cy, badge_sz * 0.56, T.IVORY)
             else:
-                num_bg = (k["accent"] if i == 0 else k["navy"]) if not k["dark"] else (gold if i == 0 else k["soft"])
-                num_ink = on_color(num_bg)
-                draw.rounded_rectangle([bx, cy - badge_sz // 2, bx + badge_sz, cy + badge_sz // 2], radius=self._r(8), fill=num_bg)
+                num_bg = (k["accent"] if i == 0 else k["navy"]) if not k["dark"] else gold
+                num_ink = T.IVORY if hollow else on_color(num_bg)
+                if hollow:
+                    draw.rounded_rectangle(badge_box, radius=self._r(8), outline=T.IVORY, width=3)
+                else:
+                    draw.rounded_rectangle(badge_box, radius=self._r(8), fill=num_bg)
                 num = f"{i + 1:02d}"
                 draw.text((bx + badge_sz / 2, cy), num, font=display_font(int(badge_sz * 0.44), num), fill=num_ink, anchor="mm")
 
@@ -794,8 +803,14 @@ class EditorialLayoutMixin:
     def _table_palette(self, ctx, k) -> dict:
         """비교표 색(밝은·어두운 바탕 공용)."""
         from cards.card_renderer import mix
+        from cards.card_renderer import luminance
+        accent = k["accent"]
+        if k["dark"]:
+            # 어두운 바탕: 보조 포인트 색이 충분히 밝을 때만(로고 초록은 진초록 바탕 위에서 잘 안 읽혀 강조색으로)
+            gold = k.get("gold", k["accent"])
+            accent = gold if luminance(gold) >= 0.6 else k["accent"]
         return {"head": k["solid"], "head_ink": T.IVORY, "row_a": k["bg"], "row_b": mix(k["bg"], k["ink"], 0.06),
-                "line": k["line"], "ink": k["ink"], "text": k["text"], "accent": k.get("gold", k["accent"]) if k["dark"] else k["accent"]}
+                "line": k["line"], "ink": k["ink"], "text": k["text"], "accent": accent}
 
     # --- 내용 맞춤 배치(카드 전용 — 쇼츠 프레임은 예전 그대로) ----------------------------
     # 칸 크기를 미리 정하지 않고 내용(글·사진)의 양과 사진 모양에 맞춰 놓는다. 글은 영역에 들어가는 가장 큰 크기로,
@@ -1078,9 +1093,9 @@ class EditorialLayoutMixin:
                     ly += int(text_height(lf) * 1.3)
         elif t == "comparison_table" and all(normalize_table(ctx.slide.comparison_table)):
             header, rows = normalize_table(ctx.slide.comparison_table)
-            draw.rounded_rectangle(box, radius=self._r(14), fill=k["panel"], outline=k["line"], width=2)
-            self._draw_table(draw, header, rows, (box[0] + 20, box[1] + 20, box[2] - 20, box[3] - 20), ctx,
-                             start=46, stretch=True, pal=self._table_palette(ctx, k))
+            # 바깥 상자 없이 표가 영역을 채운다(전에는 상자 안 표 위아래가 크게 비었음) — 행이 적으면 글자·줄 높이를 키움
+            self._draw_table(draw, header, rows, (box[0], box[1] + 10, box[2], box[3] - 10), ctx,
+                             start=46, stretch=True, pal=self._table_palette(ctx, k), grow=64, extra_max=110)
         elif big_photo:
             if body and box[3] - box[1] > 60:
                 self._ed_paragraph(draw, body, box, k["text"], int(body_start_size(body) * 0.86 * ctx.body_scale * self._ed_fs), 26)

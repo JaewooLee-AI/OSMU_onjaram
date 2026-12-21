@@ -1313,9 +1313,10 @@ class CardNewsRendererService(TriLayoutMixin, OnjaramLayoutMixin, EditorialLayou
             y += int(lh * 0.45)
 
     def _draw_table(self, draw, header: List[str], rows: List[List[str]], box, ctx: "_Ctx",
-                    start: int = 34, stretch: bool = False, pal: Optional[dict] = None):
+                    start: int = 34, stretch: bool = False, pal: Optional[dict] = None, grow: int = 0, extra_max: int = 70):
         """열 폭 자동 배분 + 셀 내부 줄바꿈 + 넘침 시 글자 크기 축소.
-        start: 시작 글자 크기. stretch: 남는 높이를 줄 여백으로 나눠 칸을 채움. pal: 색(head·head_ink·row_a·row_b·line·ink·text·accent)."""
+        start: 시작 글자 크기. stretch: 남는 높이를 줄 여백으로 나눠 칸을 채움. pal: 색(head·head_ink·row_a·row_b·line·ink·text·accent).
+        grow: 표가 작아 자리가 많이 남으면 이 크기까지 글자를 키운다(표가 영역의 70%를 넘지 않게). extra_max: 줄 하나에 더하는 여백 한도."""
         pal = pal or {}
         x0, y0, x1, y1 = box
         total_w = x1 - x0
@@ -1325,6 +1326,16 @@ class CardNewsRendererService(TriLayoutMixin, OnjaramLayoutMixin, EditorialLayou
         col_ws = [first_w] + [other_w] * (n_cols - 1)
         pad = 16
         size = start
+
+        def _height(sz: int) -> int:
+            f, b = korean_font(sz, "medium"), korean_font(sz, "bold")
+            h = int(text_height(f) * 1.25)
+            hh = max(len(wrap_text_px(t, b, w - pad * 2) or [""]) for t, w in zip(header, col_ws)) * h + pad * 2
+            return hh + sum(max(len(wrap_text_px(c, b if i == 0 else f, w - pad * 2) or [""]) for i, (c, w) in enumerate(zip(r, col_ws))) * h + pad * 2
+                            for r in rows)
+
+        while grow and size < grow and _height(size + 2) <= (y1 - y0) * 0.7:
+            size += 2
         while True:
             font = korean_font(size, "medium")
             bold = korean_font(size, "bold")
@@ -1340,7 +1351,7 @@ class CardNewsRendererService(TriLayoutMixin, OnjaramLayoutMixin, EditorialLayou
         extra = 0
         if stretch:      # 남는 높이를 줄마다 나눠 준다(줄 하나에 최대 70px)
             spare = (y1 - y0) - head_h - sum(row_hs)
-            extra = max(0, min(70, spare // (len(row_hs) + 1)))
+            extra = max(0, min(extra_max, spare // (len(row_hs) + 1)))
             head_h += extra
             row_hs = [h + extra for h in row_hs]
         y = y0 + max(0, ((y1 - y0) - head_h - sum(row_hs)) // 2)
