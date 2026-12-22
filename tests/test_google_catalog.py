@@ -202,7 +202,7 @@ def test_parse_tiers_image_and_tts():
 def test_recommend_prefers_stable_and_skips_shutdown():
     p = g.parse_pricing(SAMPLE, TODAY)
     rec = g.recommend(p, None)
-    assert rec == {"text": "gemini-9.1-flash", "image": "gemini-9.1-flash-image", "tts": "gemini-9.1-flash-tts", "video": None}
+    assert rec == {"text": "gemini-9.1-flash", "text_premium": None, "image": "gemini-9.1-flash-image", "tts": "gemini-9.1-flash-tts", "video": None}
     assert "gemini-7-flash-image" not in g.candidates("image", p, None)
     # 키로 쓸 수 없는 모델은 고르지 않는다
     assert g.recommend(p, ["gemini-8.0-flash-preview"])["text"] == "gemini-8.0-flash-preview"
@@ -353,7 +353,7 @@ def test_parse_new_html_table_pricing_and_nano_banana_3():
     assert p["gemini-2.5-flash-image"]["per_image_2k"] is None   # 2K 단가가 없는 모델은 지어내지 않음
     assert p["gemini-2.5-flash-image"]["shutdown"] == "2027-03-15"
     rec = g.recommend(p, None)
-    assert rec == {"text": "gemini-3.8-flash", "image": "gemini-nano-banana-3", "tts": "gemini-3.8-flash-tts", "video": None}
+    assert rec == {"text": "gemini-3.8-flash", "text_premium": None, "image": "gemini-nano-banana-3", "tts": "gemini-3.8-flash-tts", "video": None}
     assert "gemini-2.5-flash-image" not in g.candidates("image", p, None)
     assert "나노바나나" in g.image_model_badge("gemini-nano-banana-3", p)
 

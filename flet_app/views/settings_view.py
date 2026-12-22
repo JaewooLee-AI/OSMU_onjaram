@@ -1816,6 +1816,96 @@ def _web_research_controls(scale: float) -> list[ft.Control]:
     ]
 
 
+def _write_quality_controls(scale: float, register_refresh=None) -> list[ft.Control]:
+    """글 품질 — 단계마다 쓸 모델·생각 켬/끔과 새 글의 기본 단계. 바꾸면 바로 저장한다.
+    `register_refresh(fn)`: 🤖 AI 연결·모델 탭에서 슬롯이 바뀌면 fn을 불러 '(지금: …)' 이름·안내를 다시 그린다."""
+    from ai_workers import write_quality as wq
+
+    muted = BRAND_COLORS["text_muted"]
+    rows = ft.Column(spacing=14)
+    status = ft.Text("", size=fs(11, scale), color="#1B6E3C")
+
+    def notes(level: str) -> list:
+        out = [ft.Text("⚠️ " + w, size=fs(11, scale), color="#B3261E") for w in wq.warnings(level)]
+        return out + [ft.Text(wq.summary(level), size=fs(11, scale), color=muted)]
+
+    def build_rows() -> None:
+        choices = wq.model_choices()
+        default = wq.default_level()
+        rows.controls = []
+        for level in wq.ORDER:
+            cfg = wq.level_config(level)
+            opts = list(choices)
+            if cfg["model"] not in {k for k, _ in opts}:   # 고정한 모델이 지워졌거나 꺼짐 — 그 값도 보이게
+                opts.append((cfg["model"], f"고정: {cfg['model'].split(':', 2)[-1]} (없음·꺼짐)"))
+            note_box = ft.Column(notes(level), spacing=2)
+            model_dd = ft.Dropdown(label="모델", width=500, dense=True, value=cfg["model"],
+                                   options=[ft.DropdownOption(key=k, text=t) for k, t in opts])
+            think_sw = ft.Switch(label="생각한 뒤 쓰기", value=cfg["thinking"])
+
+            def on_model(e: ft.Event, level=level, dd=model_dd, box=note_box) -> None:
+                wq.save_level(level, model=dd.value)
+                saved(level, box)
+
+            def on_think(e: ft.Event, level=level, sw=think_sw, box=note_box) -> None:
+                wq.save_level(level, thinking=bool(sw.value))
+                saved(level, box)
+
+            model_dd.on_select = on_model
+            think_sw.on_change = on_think
+            rows.controls.append(ft.Column([
+                ft.Text(wq.label(level, default), weight=ft.FontWeight.W_600, size=fs(13, scale)),
+                ft.Row([model_dd, think_sw], wrap=True, spacing=12),
+                note_box,
+            ], spacing=4))
+
+    def saved(level: str, box: ft.Column) -> None:
+        box.controls = notes(level)
+        box.update()
+        status.value = f"✅ '{wq.LEVELS[level]['label']}' 설정을 저장했습니다."
+        status.update()
+
+    def on_default(e: ft.Event) -> None:
+        wq.save_default(default_dd.value or wq.DEFAULT)
+        default_dd.options = [ft.DropdownOption(key=k, text=t) for k, t in wq.options()]
+        default_dd.update()
+        refresh()
+        status.value = "✅ 저장했습니다 — 새로 여는 글부터 이 단계로 시작합니다."
+        status.update()
+
+    def on_reset(e: ft.Event) -> None:
+        wq.reset_levels()
+        refresh()
+        status.value = "단계 설정을 처음 값으로 되돌렸습니다."
+        status.update()
+
+    def refresh() -> None:
+        build_rows()
+        try:
+            rows.update()
+        except RuntimeError:   # 아직 화면에 붙기 전(다른 탭에서 슬롯을 바꾼 경우) — 다음에 보일 때 새 값으로 그려짐
+            pass
+
+    default_dd = ft.Dropdown(label="새 글의 글 품질", width=320, dense=True, value=wq.default_level(),
+                             options=[ft.DropdownOption(key=k, text=t) for k, t in wq.options()],
+                             on_select=on_default)
+    build_rows()
+    if register_refresh:
+        register_refresh(refresh)
+    return [
+        ft.Text("✍️ 블로그 글 품질", weight=ft.FontWeight.BOLD, size=fs(14, scale)),
+        ft.Text("블로그 초안과 '수정 요청해서 다시 쓰기'에 쓸 모델과 생각 여부를 단계마다 정합니다. 글마다 워크벤치에서 단계를 "
+                "고릅니다. 검수·태그·카드뉴스·쇼츠에는 영향이 없습니다.",
+                size=fs(12, scale), color=muted),
+        default_dd,
+        rows,
+        ft.Text("'따라가기'는 🤖 AI 연결·모델의 슬롯을 따릅니다(간편 설정이 새 모델로 바꾸면 같이 바뀜). '고정'은 그 모델을 "
+                "계속 씁니다 — 종료 예정이면 여기와 대시보드 시작 점검에 알립니다.",
+                size=fs(11, scale), color=muted),
+        ft.Row([ft.TextButton("처음 값으로 되돌리기", icon=ft.Icons.RESTART_ALT, on_click=on_reset), status], wrap=True),
+    ]
+
+
 def _music_controls(scale: float) -> list:
     """🎵 쇼츠 배경 음악 — 기본 음원·크기를 고르고, 사용자가 음원을 데이터 폴더 music/에 추가·삭제합니다."""
     import os
@@ -1899,7 +1989,7 @@ def _music_controls(scale: float) -> list:
     ]
 
 
-def _build_channels_tab(scale: float) -> ft.Control:
+def _build_channels_tab(scale: float, register_refresh=None) -> ft.Control:
     """📣 생성 채널 — 기본으로 만들 것(블로그·카드뉴스·쇼츠)과 블로그와 함께 만들 SNS 글을 고릅니다.
 
     '기본 생성 대상'은 워크벤치 [만들기]의 시작 체크 상태입니다(글마다 바꿔서 만들 수 있음).
@@ -1946,6 +2036,8 @@ def _build_channels_tab(scale: float) -> ft.Control:
                     size=fs(11, scale), color=BRAND_COLORS["text_muted"]),
             ft.FilledButton("기본 생성 대상 저장", on_click=on_save_outputs),
             out_status,
+            ft.Divider(),
+            *_write_quality_controls(scale, register_refresh),
             ft.Divider(),
             *_web_research_controls(scale),
             ft.Divider(),
@@ -2134,9 +2226,13 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
     scale = state.font_scale
     vision_box = ft.Container(content=_build_vision_tab(scale), padding=10)
 
+    quality_refresh = []
+
     def refresh_vision_tab() -> None:
         vision_box.content = _build_vision_tab(scale)
         vision_box.update()
+        for fn in quality_refresh:   # 슬롯이 바뀌면 생성 채널의 글 품질 '(지금: …)'도 새로
+            fn()
 
     return ft.Column(
         [
@@ -2166,7 +2262,7 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
                                 ft.Container(content=build_models_tab(page, scale, refresh_vision_tab), padding=10),
                                 ft.Container(content=_build_llm_tab(page, scale, refresh_vision_tab), padding=10),
                                 ft.Container(content=build_card_types_tab(page, scale), padding=10),
-                                ft.Container(content=_build_channels_tab(scale), padding=10),
+                                ft.Container(content=_build_channels_tab(scale, quality_refresh.append), padding=10),
                                 ft.Container(content=_build_naver_tab(page, scale), padding=10),
                                 vision_box,
                                 ft.Container(content=_build_usage_tab(scale), padding=10),

@@ -32,11 +32,13 @@ _PRICE_PAGES = {
 }
 _HINTS = {
     "text": "예: gemini-3.8-flash", "text_blog": "비우면 기본 글쓰기 모델", "vision": "비우면 기본 글쓰기 모델",
+    "text_premium": "예: gemini-4-carbon — 글마다 '글 품질: 고급'을 고른 초안에만 씀, 비우면 블로그 글 모델",
     "image": "예: gemini-3.1-flash-image", "tts": "예: gemini-3.8-flash-tts", "video": "예: gemini-omni-1.1-flash",
 }
 
 
 KEEP = "__keep__"   # 간편 설정에서 '지금 설정 유지'(Claude·GPT 등 고급 설정에서 지정한 모델)
+EMPTY = "__empty__"  # 간편 설정에서 선택 슬롯(고급 글쓰기)을 비워 두기
 
 
 def _parse(text: str | None) -> float | None:
@@ -226,10 +228,12 @@ def build_models_tab(page: ft.Page, scale: float, on_changed=None) -> ft.Control
     def current_summary() -> str:
         slots = repo.get_slots()
         parts = []
-        for slot in ("text", "image", "tts"):
+        for slot in ("text", "text_premium", "image", "tts", "video"):
             m = repo.get_model(slots[slot]["model_ref"])
             label = repo.MODEL_SLOTS[slot][0].split(" (")[0]
             if not m:
+                if slot == "text_premium":
+                    continue   # 선택 기능 — 비어 있으면 줄에 넣지 않음
                 parts.append(f"{label}: 지정 안 됨")
                 continue
             priced = repo.get_model_price(m["vendor"], m["model_id"]) or m.get("per_image") is not None
@@ -304,9 +308,11 @@ def build_models_tab(page: ft.Page, scale: float, on_changed=None) -> ft.Control
                 # 이미 쓰고 있는 Google 모델이 고를 수 있는 목록에 있으면 그대로 둔다(사용자가 고른 것을 추천으로 덮어쓰지 않음).
                 keep = current["model_id"] if (current and current["vendor"] == "google" and current["model_id"] in options) else None
                 other = current if (current and current["vendor"] != "google") else None   # Claude·GPT 등 직접 지정한 모델
-                chosen = (KEEP if other else None) or keep or rec[slot]
+                optional = slot in google_catalog.OPTIONAL_SLOTS
+                chosen = (KEEP if other else None) or keep or rec[slot] or (EMPTY if optional else None)
                 info = ft.Text(
                     "고급 설정에 등록한 모델과 단가를 그대로 씁니다." if chosen == KEEP else
+                    "비워 둡니다 — '글 품질: 고급'을 골라도 블로그 글 모델로 씁니다." if chosen == EMPTY else
                     (google_catalog.price_line(priced.get(chosen))
                      if chosen and chosen in priced
                      else ("API 키에서 새로 감지된 모델입니다 — 필요 시 아래 고급 설정에서 단가를 입력해 주세요."
@@ -331,12 +337,15 @@ def build_models_tab(page: ft.Page, scale: float, on_changed=None) -> ft.Control
                 dd = ft.Dropdown(
                     label=repo.MODEL_SLOTS[slot][0], width=620, dense=True, value=chosen,
                     options=[ft.DropdownOption(key=m, text=_opt_label(m)) for m in options]
-                    + ([ft.DropdownOption(key=KEEP, text=f"지금 설정 유지: {other['display_name']} ({other['vendor']})")] if other else []),
+                    + ([ft.DropdownOption(key=KEEP, text=f"지금 설정 유지: {other['display_name']} ({other['vendor']})")] if other else [])
+                    + ([ft.DropdownOption(key=EMPTY, text="비워 두기 — 블로그 글 모델을 씀")] if optional else []),
                 )
 
                 def on_pick(e, info=info, dd=dd, s=slot) -> None:
                     if dd.value == KEEP:
                         info.value = "고급 설정에 등록한 모델과 단가를 그대로 씁니다."
+                    elif dd.value == EMPTY:
+                        info.value = "비워 둡니다 — '글 품질: 고급'을 골라도 블로그 글 모델로 씁니다."
                     elif dd.value and dd.value in priced:
                         info.value = google_catalog.price_line(priced.get(dd.value))
                     else:
@@ -353,7 +362,12 @@ def build_models_tab(page: ft.Page, scale: float, on_changed=None) -> ft.Control
 
             def on_apply(e: ft.Event) -> None:
                 try:
-                    done = google_catalog.apply({k: (None if d.value == KEEP else d.value) for k, d in dropdowns.items()}, priced)
+                    done = google_catalog.apply({k: (None if d.value in (KEEP, EMPTY) else d.value)
+                                                 for k, d in dropdowns.items()}, priced)
+                    for k, d in dropdowns.items():
+                        if d.value == EMPTY:
+                            repo.set_slot(k, None)
+                            done.append(f"{repo.MODEL_SLOTS[k][0].split(' (')[0]}: 비워 둠")
                     repo.save_app_settings(image_resolution=res_dd.value or "1K")
                     # 고른 모델이 없어 건너뛴 기능도 알려 준다(조용히 빠지지 않게)
                     done += [f"{repo.MODEL_SLOTS[k][0]}: 고른 모델이 없어 그대로 둠" for k, d in dropdowns.items() if not d.value]
@@ -368,7 +382,8 @@ def build_models_tab(page: ft.Page, scale: float, on_changed=None) -> ft.Control
             result_box.controls = [
                 ft.Text("추천 구성 (바꾸려면 목록에서 고르세요)", weight=ft.FontWeight.BOLD, size=fs(12, scale)),
                 *rows,
-                ft.Text("블로그 글·사진 분석은 비워 두면 기본 글쓰기 모델을 씁니다. 금액은 공식 가격표 기준 예상치이며, "
+                ft.Text("블로그 글·사진 분석은 비워 두면 기본 글쓰기 모델을 씁니다. 고급 글쓰기 모델은 워크벤치에서 "
+                        "'글 품질: 고급'을 고른 글의 초안·다시 쓰기에만 씁니다(검수·태그는 기본 모델). 금액은 공식 가격표 기준 예상치이며, "
                         "무료 등급·할인은 반영하지 않습니다. 날짜가 정해진 가격 변경은 그날부터 자동으로 적용됩니다.",
                         size=fs(10, scale), color=BRAND_COLORS["text_muted"]),
                 ft.Row([ft.FilledButton("적용", icon=ft.Icons.CHECK, on_click=on_apply)]),

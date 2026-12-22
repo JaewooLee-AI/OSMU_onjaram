@@ -72,11 +72,67 @@ def text_slot(slot: str) -> Iterator[None]:
         _TEXT_SLOT.reset(token)
 
 
+# 이 호출에서 모델이 '생각'(추론)을 하게 둘지. 기본은 끔(빠르고 싸게) — 블로그 초안·다시 쓰기만 글마다 고른
+# '글 품질'(ai_workers/write_quality.py)이 켭니다. 켜면 생각에 쓸 토큰 여유를 크게 더합니다: 2026-12-21 실측에서
+# gemini-4-hydrogen은 초안 한 편에 출력 12~15천 토큰(생각 포함)을 써서 8,192 여유로는 잘렸습니다.
+_THINKING: ContextVar[bool] = ContextVar("llm_thinking", default=False)
+_DEEP_THINKING_HEADROOM = 24576
+
+
+@contextmanager
+def text_thinking(on: bool) -> Iterator[None]:
+    token = _THINKING.set(bool(on))
+    try:
+        yield
+    finally:
+        _THINKING.reset(token)
+
+
+def thinking_on() -> bool:
+    return _THINKING.get()
+
+
+def thinking_control(vendor: str, model_id: str) -> str:
+    """이 모델에서 '생각 켬/끔'이 실제로 무엇을 바꾸는지(화면 안내용).
+    'switch' 켜고 끌 수 있음(Gemini: 끄면 thinking_budget=0) · 'always' 늘 생각함 — 끄면 보통 수준
+    (Claude 5세대 이상: effort medium, OpenAI 추론 모델) · 'none' 생각 설정이 없음(그 밖의 Claude·OpenAI 모델)."""
+    name = (model_id or "").lower()
+    if vendor == "google":
+        return "switch"
+    if vendor == "anthropic":
+        match = re.match(r"claude-[a-z]+-(\d+)", name)
+        return "always" if match and int(match.group(1)) >= _ANTHROPIC_THINKING_MIN_GENERATION else "none"
+    if vendor == "openai":
+        return "always" if _is_openai_reasoning_model(name) else "none"
+    return "none"
+
+
+# 글 품질 단계에 모델을 '고정'으로 지정했을 때(⚙️ 설정 → 📣 생성 채널) 이 블록 안의 글쓰기 호출이 슬롯 대신
+# 그 등록 모델을 쓴다. 기본은 None(슬롯이 정함).
+_TEXT_MODEL: ContextVar[Optional[dict]] = ContextVar("llm_text_model", default=None)
+
+
+@contextmanager
+def text_model(model: Optional[dict]) -> Iterator[None]:
+    token = _TEXT_MODEL.set(model)
+    try:
+        yield
+    finally:
+        _TEXT_MODEL.reset(token)
+
+
+def _chosen_model(slot: Optional[str]) -> Optional[dict]:
+    """슬롯을 직접 지정하지 않은 호출이면 고정 모델을 먼저, 아니면 슬롯의 모델."""
+    if slot is None and _TEXT_MODEL.get():
+        return _TEXT_MODEL.get()
+    return repo.resolve_slot_model(slot or _TEXT_SLOT.get())
+
+
 def get_configured_vendor(slot: Optional[str] = None) -> str:
     """글쓰기·검수에 쓸 벤더. ⚙️ 설정 → 모델 등록에서 고른 슬롯의 모델이 정합니다(슬롯이 비어 있으면 예전
     설정 app_settings.default_generation_vendor). 모든 파이프라인이 벤더를 하드코딩하지 않고 여기서 받으므로,
     모델을 바꾸는 일은 설정 화면에서 한 번에 끝나고 의도하지 않은 모델로 조용히 대체되지 않습니다."""
-    chosen = repo.resolve_slot_model(slot or _TEXT_SLOT.get())
+    chosen = _chosen_model(slot)
     vendor = chosen["vendor"] if chosen else repo.get_app_settings().get("default_generation_vendor")
     if not vendor:
         raise RuntimeError("기본 생성 모델이 지정되지 않았습니다. ⚙️ 설정 페이지에서 먼저 지정하세요.")
@@ -146,8 +202,8 @@ def load_vendor_config(vendor: str, slot: Optional[str] = None) -> Tuple[str, st
     if not setting:
         raise RuntimeError(f"'{vendor}' 벤더의 설정이 없습니다. ⚙️ 설정 페이지에서 먼저 등록하세요.")
     api_key = decrypt_api_key(setting["encrypted_api_key"])
+    chosen = _chosen_model(slot)
     slot = slot or _TEXT_SLOT.get()
-    chosen = repo.resolve_slot_model(slot)
     if chosen and chosen["vendor"] == vendor:
         model_id = chosen["model_id"]
     else:
@@ -205,6 +261,8 @@ def anthropic_request_options(model_name: str, max_tokens: int) -> dict:
     thinking on the models that think by default, unchanged on older ones."""
     match = re.match(r"claude-[a-z]+-(\d+)", (model_name or "").lower())
     if match and int(match.group(1)) >= _ANTHROPIC_THINKING_MIN_GENERATION:
+        if thinking_on():
+            return {"max_tokens": max_tokens + _DEEP_THINKING_HEADROOM, "output_config": {"effort": "high"}}
         return {"max_tokens": max_tokens + _REASONING_HEADROOM, "output_config": {"effort": _ANTHROPIC_EFFORT}}
     return {"max_tokens": max_tokens}
 
@@ -267,7 +325,9 @@ def _call_openai(model_name, api_key, prompt, system, max_tokens):
     # the former. Reasoning models count hidden reasoning tokens against it,
     # hence the headroom for them only — for ordinary chat models the
     # caller's ceiling stays the real cost ceiling.
-    headroom = _REASONING_HEADROOM if _is_openai_reasoning_model(model_name) else 0
+    headroom = 0
+    if _is_openai_reasoning_model(model_name):
+        headroom = _DEEP_THINKING_HEADROOM if thinking_on() else _REASONING_HEADROOM
     res = client.chat.completions.create(
         model=model_name, messages=messages, max_completion_tokens=max_tokens + headroom
     )
@@ -357,12 +417,14 @@ def _call_google(model_name, api_key, prompt, system, max_tokens):
         if thinking_off:
             kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
         else:
-            kwargs["max_output_tokens"] = max_tokens + _REASONING_HEADROOM
+            kwargs["max_output_tokens"] = max_tokens + (
+                _DEEP_THINKING_HEADROOM if thinking_on() else _REASONING_HEADROOM)
         if system:
             kwargs["system_instruction"] = system
         return types.GenerateContentConfig(**kwargs)
 
-    if model_name in GOOGLE_NO_ZERO_THINKING:
+    # '글 품질'에서 생각을 켠 호출은 끄는 시도(thinking_budget=0)를 건너뛰고 모델 기본 생각으로 씁니다.
+    if thinking_on() or model_name in GOOGLE_NO_ZERO_THINKING:
         res = client.models.generate_content(model=model_name, contents=prompt, config=_config(False))
     else:
         try:

@@ -10,7 +10,7 @@ from __future__ import annotations
 import contextvars
 import uuid
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import date as _date, datetime
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from core.db import (
@@ -152,13 +152,14 @@ MODEL_CAPABILITIES = {
 MODEL_SLOTS = {
     "text": ("기본 글쓰기 모델", "text"),
     "text_blog": ("블로그 글 모델 (비우면 기본 글쓰기 모델)", "text"),
+    "text_premium": ("고급 글쓰기 모델 (중요한 글의 초안, 비우면 블로그 글 모델)", "text"),
     "vision": ("사진 분석 모델 (비우면 기본 글쓰기 모델)", "vision"),
     "image": ("AI 이미지 생성 모델", "image"),
     "tts": ("음성 내레이션 모델", "tts"),
     "video": ("AI 영상 모델", "video"),
 }
 # 슬롯이 비어 있을 때 대신 보는 슬롯(자동 대체가 아니라 '비우면 이 슬롯을 따른다'는 뜻의 설정).
-SLOT_FOLLOWS = {"text_blog": "text", "vision": "text"}
+SLOT_FOLLOWS = {"text_blog": "text", "text_premium": "text_blog", "vision": "text"}
 # 이 슬롯을 지정하면 예전 설정(app_settings)의 벤더도 같이 맞춥니다 — 라우터·API 키 확인이 그 값을 봅니다.
 SLOT_VENDOR_COLUMNS = {"text": "default_generation_vendor", "vision": "vision_vendor"}
 _MODEL_JSON_COLS = {"capabilities": ["text"], "options": {}}
@@ -312,6 +313,35 @@ def resolve_slot_model(slot: str) -> Optional[Dict[str, Any]]:
                 return model
         slot = SLOT_FOLLOWS.get(slot)
     return None
+
+
+SHUTDOWN_WARN_DAYS = 45
+
+
+def model_shutdown(model: Optional[Dict[str, Any]], today: Optional[_date] = None,
+                   within_days: int = SHUTDOWN_WARN_DAYS) -> Optional[Dict[str, Any]]:
+    """모델의 서비스 종료일(간편 설정이 공식 가격표에서 읽어 옵션 `shutdown`에 둔 값)이 `within_days`일 안이거나
+    지났으면 {'day': 날짜, 'left': 남은 날, 'ended': 지났는지, 'note': 안내 한 줄}, 아니면 None."""
+    raw = ((model or {}).get("options") or {}).get("shutdown")
+    if not raw:
+        return None
+    try:
+        day = _date.fromisoformat(str(raw)[:10])
+    except ValueError:
+        return None
+    left = (day - (today or _date.today())).days
+    if left > within_days:
+        return None
+    name = model.get("display_name") or model.get("model_id")
+    note = (f"'{name}'은(는) {day.isoformat()}에 서비스가 종료됐습니다 — 이 모델로는 만들 수 없습니다." if left < 0
+            else f"'{name}'은(는) {day.isoformat()}에 서비스가 종료될 예정입니다({left}일 남음).")
+    return {"day": day, "left": left, "ended": left < 0, "note": note}
+
+
+def model_shutdown_note(model: Optional[Dict[str, Any]], today: Optional[_date] = None,
+                        within_days: int = SHUTDOWN_WARN_DAYS) -> Optional[str]:
+    info = model_shutdown(model, today, within_days)
+    return info["note"] if info else None
 
 
 # 공식 가격 페이지(Gemini 이미지 모델 각주): 1K 이미지 한 장의 출력은 1,120토큰. 앱은 이미지를 1K로 요청하므로(cards/images.py

@@ -29,6 +29,21 @@ def items() -> List[Dict[str, Any]]:
     add("contact", "대표 전화·이메일(카드·쇼츠 상담 안내에 들어감)", bool(company.get("phone")),
         "🧵 브랜드 킷 → 기업 · 채널에서 대표 전화를 입력하세요.", True)
 
+    # 지금 쓰는 모델의 서비스 종료 — 종료일이 지났으면 필수(그 기능이 멈춤), 곧이면 선택 항목으로 미리 알림.
+    from ai_workers import write_quality
+    seen = set()
+    in_use = [repo.resolve_slot_model(slot) for slot in repo.MODEL_SLOTS] + write_quality.fixed_models()
+    for model in in_use:
+        if not model or model["id"] in seen:
+            continue
+        seen.add(model["id"])
+        info = repo.model_shutdown(model)
+        if info:
+            ended = info["ended"]
+            add(f"shutdown_{model['id']}", f"모델 종료 {'⛔' if ended else '예정'}: {info['note']}", False,
+                "⚙️ 설정 → 🤖 AI 연결·모델의 간편 설정을 다시 눌러 새 모델로 바꾸세요(종료 예정 모델은 추천하지 않습니다). "
+                "블로그 글 품질에서 모델을 고정해 두었다면 📣 생성 채널에서도 바꾸세요.", ended)
+
     image = repo.resolve_slot_model("image")
     add("image_model", "AI 이미지 모델 (선택 — 내 사진만 쓰면 필요 없음)", bool(image),
         "AI로 카드 이미지를 만들려면 🤖 AI 연결·모델에서 '이미지 생성' 모델을 지정하고 Google 키를 등록하세요.", False)

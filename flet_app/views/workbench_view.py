@@ -22,7 +22,7 @@ import flet as ft
 
 from flet_app import video_upload
 
-from ai_workers import blog_images, content_mode, factsheet, formatting, post_types, vision, web_research
+from ai_workers import blog_images, content_mode, factsheet, formatting, post_types, vision, web_research, write_quality
 from ai_workers.content_writer import (
     LENGTH_MODES,
     apply_format,
@@ -518,6 +518,36 @@ def _build_campaign_editor(
                  "출처는 결과에 표시되니 숫자·기관 이름을 확인하세요. 비용: 글자 토큰 + " + web_research.PRICE_NOTE + ".")
                 if web_ok else web_why,
                 size=fs(11, scale), color=BRAND_COLORS["text_muted"]),
+    ]
+
+    # --- 글 품질(블로그 초안의 모델·생각) ----------------------------------------
+    # 글마다 고른다. 처음 값은 ⚙️ 설정 → 📣 생성 채널의 기본값(ai_workers/write_quality.py). 고르면 바로 저장 —
+    # [수정 요청해서 다시 쓰기]도 이 값을 쓰므로 [저장]을 누르지 않아도 같은 값이어야 한다.
+    quality_note = ft.Column(spacing=2)
+
+    def fill_quality_note(level: str) -> None:
+        quality_note.controls = [ft.Text("⚠️ " + w, size=fs(11, scale), color="#B3261E") for w in write_quality.warnings(level)]
+        quality_note.controls.append(ft.Text(write_quality.summary(level), size=fs(11, scale), color=BRAND_COLORS["text_muted"]))
+
+    fill_quality_note(write_quality.level_for(campaign))
+    quality_dd = ft.Dropdown(
+        label="글 품질 (블로그 초안)", width=320, dense=True, value=write_quality.level_for(campaign),
+        options=[ft.DropdownOption(key=k, text=t) for k, t in write_quality.options()],
+    )
+
+    def on_quality(e: ft.Event) -> None:
+        level = quality_dd.value or write_quality.DEFAULT
+        repo.update_campaign(campaign_id, write_quality=level)
+        fill_quality_note(level)
+        quality_note.update()
+
+    quality_dd.on_select = on_quality
+    controls += [
+        quality_dd,
+        quality_note,
+        ft.Text("검수·태그·사진 설명·카드뉴스·쇼츠는 글 품질과 관계없이 기본 모델로 만듭니다. 단계마다 쓰는 모델은 "
+                "⚙️ 설정 → 📣 생성 채널에서 바꿉니다.",
+                size=fs(10, scale), color=BRAND_COLORS["text_muted"]),
     ]
 
     # --- 원고 서식 강도 (요청 4) ------------------------------------------------

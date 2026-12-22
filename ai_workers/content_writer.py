@@ -32,7 +32,7 @@ import functools
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Dict, List, Optional
 
-from ai_workers import body_variety, consent, content_mode, formatting, post_types, web_research
+from ai_workers import body_variety, consent, content_mode, formatting, post_types, web_research, write_quality
 from core import blog_feed
 from ai_workers.guardrail import (
     apply_blacklist_dictionary,
@@ -756,22 +756,26 @@ def run_pipeline(campaign_id: str, progress: Progress = None) -> Dict:
         ) and mode.get("length_range"):
             draft_mode = {**mode, "length_range": None}
 
-        draft = generate_text(
-            vendor=vendor,
-            prompt=prompt,
-            system=build_blog_system_prompt(
-                brand_kit, draft_mode,
-                formatting.instruction(design["template"], design["strength"], bool(storage_file_paths)),
-                post_type=campaign.get("post_type"),
-            ),
-            # The ceiling moves with the length target. The target counts
-            # characters without spaces; with spaces a Korean post is ~1.3x
-            # that, and the tokenizers spend roughly one token per 1~1.5
-            # characters, so 1.5 tokens per target character leaves headroom
-            # for the title line and photo tags.
-            max_tokens=max(3000, int((draft_mode.get("length_range") or (0, 0))[1] * 1.5) + 1000),
-            note=f"blog-draft:{mode['key']}",
-        )
+        # 글 품질(ai_workers/write_quality.py): 초안 한 번만 고른 모델·생각 설정으로 쓰고, 검수·SEO·교정·SNS는 그대로.
+        quality = write_quality.level_for(campaign)
+        _report(progress, f"초안 작성 중… (글 품질: {write_quality.label(quality)})")
+        with write_quality.use(quality):
+            draft = generate_text(
+                vendor=get_configured_vendor(),
+                prompt=prompt,
+                system=build_blog_system_prompt(
+                    brand_kit, draft_mode,
+                    formatting.instruction(design["template"], design["strength"], bool(storage_file_paths)),
+                    post_type=campaign.get("post_type"),
+                ),
+                # The ceiling moves with the length target. The target counts
+                # characters without spaces; with spaces a Korean post is ~1.3x
+                # that, and the tokenizers spend roughly one token per 1~1.5
+                # characters, so 1.5 tokens per target character leaves headroom
+                # for the title line and photo tags.
+                max_tokens=max(3000, int((draft_mode.get("length_range") or (0, 0))[1] * 1.5) + 1000),
+                note=f"blog-draft:{mode['key']}",
+            )
 
         generated_title = None
         if needs_title:
@@ -1022,14 +1026,15 @@ def revise_content(
 
         if requests:
             _report(progress, "수정 요청 반영 중…")
-            revised = generate_text(
-                vendor=vendor,
-                prompt=f"[현재 본문]\n{base_content}\n\n" + "\n\n".join(requests),
-                system=REVISION_SYSTEM_PROMPT,
-                # Headroom for the longer case: Korean runs ~2 characters/token.
-                max_tokens=max(2500, int(len(base_content) * (ratio or 1) / 2) + 800),
-                note=f"revision:{length_mode}",
-            )
+            with write_quality.use(write_quality.level_for(campaign)):
+                revised = generate_text(
+                    vendor=get_configured_vendor(),
+                    prompt=f"[현재 본문]\n{base_content}\n\n" + "\n\n".join(requests),
+                    system=REVISION_SYSTEM_PROMPT,
+                    # Headroom for the longer case: Korean runs ~2 characters/token.
+                    max_tokens=max(2500, int(len(base_content) * (ratio or 1) / 2) + 800),
+                    note=f"revision:{length_mode}",
+                )
             revised = ensure_image_tags_preserved(base_content, revised.strip() or base_content)
         else:
             # No instruction and no length change: the marketer just wants

@@ -243,6 +243,9 @@ def list_available(api_key: str) -> List[str]:
 # 블로그·사진 분석 슬롯은 비워 두면 기본 글쓰기 모델을 따르므로 추천하지 않습니다. 영상은 Omni(쇼츠 표지 AI 영상, cards/ai_video.py).
 RULES = {
     "text": [r"^gemini-[\d.]+-flash$", r"^gemini-[\d.]+-flash-lite$"],
+    # 고급 글쓰기(글마다 고르는 '글 품질 — 고급', ai_workers/write_quality.py): 가장 깊이 추론하는 모델 → Pro.
+    # 규칙에 맞는 모델이 없으면 추천하지 않고 비워 둡니다(비우면 블로그 글 모델을 씀).
+    "text_premium": [r"^gemini-[\d.]+-carbon$", r"^gemini-[\d.]+-pro$"],
     "image": [
         r"^gemini-nano-banana-[\d.]+$",
         r"^gemini-[\d.]+-flash-image$",
@@ -252,7 +255,9 @@ RULES = {
     "tts": [r"^gemini-[\d.]+-flash-tts$", r"^gemini-[\d.]+-flash-lite-tts$"],
     "video": [r"^gemini-omni-[\d.]+-flash$"],
 }
-SLOT_NEEDS = {"text": "text", "image": "image", "tts": "tts", "video": "video"}
+SLOT_NEEDS = {"text": "text", "text_premium": "text", "image": "image", "tts": "tts", "video": "video"}
+# 규칙에 맞는 모델이 없으면 추천하지 않는 슬롯(비워 두는 것이 정상인 선택 기능).
+OPTIONAL_SLOTS = ("text_premium",)
 _EXCLUDE = (
     "live", "transcribe", "translate", "embedding", "robotics",
     "native-audio", "omni", "lyria", "gemma", "genie", "decision",
@@ -324,6 +329,10 @@ def candidates(
     return ranked
 
 
+def _matches_rule(slot: str, model_id: Optional[str]) -> bool:
+    return bool(model_id) and any(re.match(r, model_id.replace("-preview", "")) for r in RULES[slot])
+
+
 def recommend(
     priced: Dict[str, Dict[str, Any]],
     available: Optional[List[str]],
@@ -332,7 +341,7 @@ def recommend(
     prefer_latest_preview: bool = False,
     prefer_pro: bool = False,
 ) -> Dict[str, Optional[str]]:
-    return {
+    out = {
         slot: (
             candidates(
                 slot,
@@ -346,6 +355,10 @@ def recommend(
         )[0]
         for slot in RULES
     }
+    for slot in OPTIONAL_SLOTS:
+        if not _matches_rule(slot, out.get(slot)):
+            out[slot] = None
+    return out
 
 
 def image_model_badge(model_id: str, priced: Dict[str, Dict[str, Any]]) -> str:
@@ -390,6 +403,8 @@ def format_problems(priced: Dict[str, Dict[str, Any]], available: Optional[List[
         return ["가격표에서 모델을 하나도 찾지 못했습니다."]
     problems = []
     for slot in RULES:
+        if slot in OPTIONAL_SLOTS:
+            continue
         cands = candidates(slot, priced, available)
         if cands and not any(_complete(slot, priced.get(m)) for m in cands[:3]):
             problems.append(f"{SLOT_NEEDS[slot]} 모델의 단가를 읽지 못했습니다.")
@@ -519,6 +534,7 @@ def apply(choices: Dict[str, Optional[str]], priced: Dict[str, Dict[str, Any]], 
         options["price_source"] = f"{PRICING_URL} ({today.isoformat()} 불러옴)"
         _set_2k(options, p)
         _set_video(options, p)
+        _set_shutdown(options, p)
         note = (
             f"공식 가격표에서 자동으로 불러옴 ({today.isoformat()})"
             if p
@@ -547,6 +563,15 @@ def _set_2k(options: Dict[str, Any], p: Dict[str, Any]) -> None:
         options.pop("per_image_2k", None)
 
 
+def _set_shutdown(options: Dict[str, Any], p: Dict[str, Any]) -> None:
+    """가격표에 적힌 서비스 종료일을 모델 옵션에 둔다 — 시작 점검·글 품질 설정이 미리 알리는 데 씀.
+    이번 가격표에 종료일이 없으면 지운다(가격표를 못 읽은 모델 p={}은 예전 값을 그대로 둠)."""
+    if p.get("shutdown"):
+        options["shutdown"] = p["shutdown"]
+    elif p:
+        options.pop("shutdown", None)
+
+
 def _set_video(options: Dict[str, Any], p: Dict[str, Any]) -> None:
     """영상 모델의 해상도별 1초 단가를 모델 옵션에 둔다(가격표에서 읽은 값만)."""
     if p.get("per_second_res"):
@@ -569,6 +594,7 @@ def refresh_registered(priced: Dict[str, Dict[str, Any]], today: Optional[_dt.da
         options["price_source"] = f"{PRICING_URL} ({today.isoformat()} 불러옴)"
         _set_2k(options, p)
         _set_video(options, p)
+        _set_shutdown(options, p)
         repo.upsert_model("google", m["model_id"], display_name=m["display_name"], capabilities=m["capabilities"],
                           enabled=m["enabled"], per_image=p.get("per_image") if p.get("per_image") is not None else m.get("per_image"),
                           per_second=p.get("per_second") if p.get("per_second") is not None else m.get("per_second"), note=m.get("note") or "", options=options, model_ref=m["id"])
