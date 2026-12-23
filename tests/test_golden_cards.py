@@ -112,3 +112,26 @@ def test_lint_reports_clipped_text(tmp_path):
     msg = lint.message(clips)
     assert msg.startswith("✂️") and "1번" in msg
     assert lint.message({}) == "" and lint.message({2: []}) == ""
+
+
+@pytest.mark.parametrize("design", ["editorial", "editorial-dark", "report"])
+def test_big_photo_layouts_match_golden(tmp_path, design):
+    """표지 3종과 사진을 크게 쓰는 글·실천·상담 안내 카드(AI 그림일 때)."""
+    photo = _photo(tmp_path).model_copy(update={"source": "ai"})
+    second = photo.model_copy(update={"id": "A2"})
+    r = CardNewsRendererService(export_dir=str(tmp_path / "out"))
+    seq = ["cover", "body", "checklist", "body", "steps", "call_to_action"]
+    paths = []
+    for style in ("split", "type", "quote"):
+        sb = preview._storyboard([("cover", "")], design, photo)
+        sb.brand_elements.cover_style = style
+        p = tmp_path / f"{style}.png"
+        Image.open(asyncio.run(r.render_slide(sb, 0))).save(p)
+        paths.append(p)
+    sb = preview._storyboard([(a, "") for a in seq], design, photo)
+    sb.assets.append(second)
+    sb.card_slides[1].asset_id = "A2"
+    for i in (1, 3, 4, 5):
+        paths.append(asyncio.run(r.render_slide(sb, i)))
+        assert not r.clips[i], r.clips[i]
+    _compare(f"big_{design}", _sheet(paths, 270), ["split", "type", "quote", "body-top", "body-bottom", "steps", "cta"], tmp_path)

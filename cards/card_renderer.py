@@ -22,6 +22,7 @@ from cards.layout_onjaram import OnjaramLayoutMixin
 from cards.layout_tri import TriLayoutMixin
 from cards.layout_editorial import EditorialLayoutMixin
 from cards.layout_report import ReportLayoutMixin
+from cards.layout_big import BigPhotoMixin
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +73,7 @@ def make_qr(elements: BrandElements) -> Optional[Image.Image]:
     return None
 
 
-class CardNewsRendererService(TriLayoutMixin, OnjaramLayoutMixin, EditorialLayoutMixin, ReportLayoutMixin):
+class CardNewsRendererService(TriLayoutMixin, OnjaramLayoutMixin, EditorialLayoutMixin, ReportLayoutMixin, BigPhotoMixin):
     """고해상도 카드뉴스 (1080x1350) 자동 렌더링 서비스"""
 
     WIDTH = 1080
@@ -139,6 +140,10 @@ class CardNewsRendererService(TriLayoutMixin, OnjaramLayoutMixin, EditorialLayou
         total = len(storyboard.card_slides)
         out_path = self.slide_path(index)
         photo = None
+        from cards import photo_layout
+        big = {} if getattr(self, "ED_SHORTS", False) else photo_layout.plan(storyboard, index)
+        if big.get("band") and asset_override is None:      # 실천·상담 안내: 같은 글의 사진을 빌려 위 띠에
+            asset_override = storyboard.asset(big["band"])
         allow_photo = getattr(self, "ED_SHORTS", False) or slide.slide_type not in ("comparison_table", "big_number", "event_info")
         if allow_photo:
             for cand in (asset_override, storyboard.asset(slide.asset_id)):
@@ -151,6 +156,7 @@ class CardNewsRendererService(TriLayoutMixin, OnjaramLayoutMixin, EditorialLayou
             from cards.schema import CARD_ASPECTS
             self.HEIGHT = CARD_ASPECTS.get(getattr(storyboard, "aspect", "4:5"), 1350) if design.layout in ("tri", "oj", "ed", "rp") else 1350
         ctx = _Ctx(kit, storyboard.brand_elements, index, total, slide, design)
+        ctx.big = big
         self._clip_pending = {}
         img = await asyncio.to_thread(self._draw, ctx, photo)
         if not hasattr(self, "clips"):
@@ -207,8 +213,12 @@ class CardNewsRendererService(TriLayoutMixin, OnjaramLayoutMixin, EditorialLayou
         try:
             clean, terms = emphasis.parse(ctx.slide.lead_headline)   # *강조어* → 별표 지우고 강조어 기억
             body = (ctx.slide.body_content or "").replace("\\n", "\n")  # 글자 '\n'이 그대로 찍히지 않게
-            if clean != ctx.slide.lead_headline or body != (ctx.slide.body_content or ""):
-                ctx = _Ctx(ctx.kit, ctx.el, ctx.index, ctx.total, ctx.slide.model_copy(update={"lead_headline": clean, "body_content": body}), ctx.design)
+            # 강조 표시(*…*)는 제목에서만 색으로 바꾼다 — 다른 칸에 들어온 별표가 글자로 찍히지 않게 지운다
+            plain = {"lead_headline": clean, "body_content": emphasis.strip(body)}
+            plain.update({f: emphasis.strip(getattr(ctx.slide, f)) for f in ("takeaway", "badge", "stat_value", "stat_label")
+                          if "*" in (getattr(ctx.slide, f) or "")})
+            if any(v != getattr(ctx.slide, f) for f, v in plain.items()):
+                ctx = _Ctx(ctx.kit, ctx.el, ctx.index, ctx.total, ctx.slide.model_copy(update=plain), ctx.design, big=ctx.big)
             if ctx.design.heading_font or ctx.design.body_font:
                 ctx = self._sanitized(ctx)
                 from cards.fonts import sanitize_text
@@ -233,7 +243,7 @@ class CardNewsRendererService(TriLayoutMixin, OnjaramLayoutMixin, EditorialLayou
             "comparison_table": ({fix(k): [fix(str(v)) for v in (vals if isinstance(vals, list) else [vals])] for k, vals in s.comparison_table.items()}
                                  if s.comparison_table else s.comparison_table)})
         kit = ctx.kit.model_copy(update={"brand_name": fix(ctx.kit.brand_name), "tagline": fix(ctx.kit.tagline), "footer_text": fix(ctx.kit.footer_text)})
-        return _Ctx(kit, ctx.el, ctx.index, ctx.total, slide, ctx.design)
+        return _Ctx(kit, ctx.el, ctx.index, ctx.total, slide, ctx.design, big=ctx.big)
 
     def _draw_card(self, ctx: "_Ctx", photo: Optional[Image.Image]) -> Image.Image:
         t = ctx.slide.slide_type
@@ -1389,6 +1399,27 @@ def luminance(hex_color: str) -> float:
     return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255
 
 
+def contrast(a: str, b: str) -> float:
+    """두 색의 명암비(WCAG, 1~21)."""
+    def lum(h):
+        v = [x / 255 for x in _rgb(h)]
+        v = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in v]
+        return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]
+    hi, lo = sorted((lum(a), lum(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def muted_ink(ink: str, surfaces: List[str], soft: float, target: float = 4.6) -> str:
+    """보조 글자색: 글자색을 바탕(surfaces[0])에 soft만큼 섞되, 모든 바탕에서 읽히는 명암비(target)가 될 때까지 덜 섞는다."""
+    t = soft
+    while t > 0:
+        c = mix(ink, surfaces[0], t)
+        if all(contrast(c, s) >= target for s in surfaces):
+            return c
+        t = round(t - 0.04, 2)
+    return ink
+
+
 def mix(a: str, b: str, t: float) -> str:
     """a와 b를 섞는다(t=0이면 a, 1이면 b)."""
     ra, rb = _rgb(a), _rgb(b)
@@ -1401,7 +1432,8 @@ STYLE_SCALE_RANGE = (0.6, 2.0)
 class _Ctx:
     """렌더링 한 장에 필요한 값 묶음"""
     def __init__(self, kit: bk.BrandKit, elements: BrandElements, index: int, total: int, slide: CardSlide,
-                 design: Optional[design_templates.DesignTemplate] = None):
+                 design: Optional[design_templates.DesignTemplate] = None, big: Optional[dict] = None):
+        self.big = big or {}        # 사진 크게 쓰기·표지 모양(cards/photo_layout.plan)
         self.kit, self.el, self.index, self.total, self.slide = kit, elements, index, total, slide
         self.design = design or design_templates.get(None)
         colors = {k: v for k, v in (self.design.colors or {}).items() if k in ("primary", "secondary", "accent", "background")}

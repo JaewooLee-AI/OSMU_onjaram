@@ -15,7 +15,7 @@ from __future__ import annotations
 from typing import Callable, Dict, List, Optional
 
 from ai_workers.content_writer import run_pipeline
-from cards import card_types, shorts_script
+from cards import card_types, design_templates, shorts_script
 from cards.director import plan_cards
 from cards.schema import BrandElements
 from core import repo
@@ -107,10 +107,42 @@ def source_text(campaign: dict, source: Optional[str] = None) -> str:
     return text
 
 
+def cover_style(campaign_id: Optional[str], choice: str, assets, design_id: Optional[str] = None) -> str:
+    """고른 표지 모양을 실제 모양으로: 'auto'면 이 글을 뺀 최근 글들의 표지와 겹치지 않게 고릅니다."""
+    from cards import photo_layout
+
+    if choice in photo_layout.COVER_STYLES:
+        return choice
+    recent = []
+    for c in repo.list_campaigns():
+        sb = c.get("card_storyboard")
+        if c.get("id") != campaign_id and isinstance(sb, dict) and sb.get("card_slides"):
+            recent.append((sb.get("brand_elements") or {}).get("cover_style") or "full")
+        if len(recent) >= 6:
+            break
+    own = any(a.kind == "image" and not photo_layout.is_ai(a) for a in assets)
+    return photo_layout.pick_cover(recent, own, design_id)
+
+
+def shorts_look(campaign_id: Optional[str]) -> int:
+    """타이포그래픽 쇼츠의 배치·색 순서 번호: 이 글을 뺀 최근 글들이 쓴 것과 겹치지 않게(가장 오래 안 쓴 번호)."""
+    from cards import shorts_graphic
+
+    used: List[int] = []
+    for c in repo.list_campaigns():
+        sb = c.get("card_storyboard")
+        if c.get("id") != campaign_id and isinstance(sb, dict) and (sb.get("shorts_look") if sb.get("shorts_look") is not None else -1) >= 0:
+            used.append(int(sb["shorts_look"]) % shorts_graphic.LOOKS)
+        if len(used) >= shorts_graphic.LOOKS:
+            break
+    return max(range(shorts_graphic.LOOKS), key=lambda k: (used.index(k) if k in used else len(used) + 1, -k))
+
+
 def plan_for_campaign(campaign_id: str, type_id: Optional[str] = None, design_id: Optional[str] = None,
                       one_card: bool = False, use_ai: Optional[bool] = None, image_mode: Optional[str] = None,
                       source: Optional[str] = None, count: Optional[int] = None,
-                      aspect: Optional[str] = None, logo: Optional[str] = None):
+                      aspect: Optional[str] = None, logo: Optional[str] = None,
+                      cover: Optional[str] = None, photo_fit: Optional[str] = None):
     """원고 → 카드 기획 → 글에 저장. 반환: (스토리보드, 보고서).
     원고는 `source`가 있으면 그것, 없으면 블로그 본문, 그것도 없으면 메모입니다. 종류·디자인·이미지 모드를 주지 않으면
     이미 기획한 카드의 설정을, 그것도 없으면 기본값을 씁니다."""
@@ -123,16 +155,22 @@ def plan_for_campaign(campaign_id: str, type_id: Optional[str] = None, design_id
     if use_ai is None:
         use_ai = has_ai_planner()
     old = load_storyboard(campaign)
+    assets = _assets_of(campaign)
+    choice = cover or (old.brand_elements.cover_choice if old else "auto")
     with repo.usage_scope(campaign_id):
         sb, report = plan_cards(
             text, type_id or _plan_type(old, one_card, campaign.get("post_type")), kit_id=campaign.get("brand_kit_id"), count=count,
             design_id=design_id or (old.design_id if old else None), use_llm=bool(use_ai),
-            assets=_assets_of(campaign),
-            elements=BrandElements(series_label=SERIES_LABELS.get(campaign.get("post_type") or "", "")),
+            assets=assets,
+            elements=BrandElements(series_label=SERIES_LABELS.get(campaign.get("post_type") or "", ""), cover_choice=choice,
+                                   cover_style=cover_style(campaign_id, choice, assets, design_id or (old.design_id if old else None)),
+                                   photo_fit=photo_fit or (old.brand_elements.photo_fit if old else "auto")),
             image_mode=image_mode or (old.image_mode if old else "own_first"),
         )
     sb.aspect = aspect or (old.aspect if old else "4:5")
     sb.brand_elements.logo = logo or (old.brand_elements.logo if old else "all")     # 회사 로고 넣기(LOGO_MODES)
+    sb.shorts_layout = old.shorts_layout if old else ""
+    sb.shorts_look = old.shorts_look if old and old.shorts_look >= 0 else shorts_look(campaign_id)
     sync_assets(sb, campaign)
     save_storyboard(campaign_id, sb)
     return sb, report
@@ -196,7 +234,9 @@ def _make_cards(campaign_id: str, chosen: List[str], one_card: bool, use_ai: Opt
     if "shorts" in chosen:
         _say(progress, "쇼츠 대본을 만드는 중…")
         with repo.usage_scope(campaign_id):
-            scenes, srep = shorts_script.convert(sb, campaign.get("brand_kit_id"), default_shorts_seconds(), use_llm=bool(use_ai))
+            native = design_templates.native_shorts(design_templates.get(sb.design_id).layout)      # 이전 디자인에는 쇼츠 모양이 없다
+            scenes, srep = shorts_script.convert_for(native, sb, campaign.get("brand_kit_id"), default_shorts_seconds(),
+                                                     use_llm=bool(use_ai))
         shorts_script.apply_to_storyboard(sb, scenes)
         from cards import ai_video
         ai_video.reattach(sb)

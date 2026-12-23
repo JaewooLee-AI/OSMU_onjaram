@@ -59,6 +59,7 @@ def purge(campaign_id: str, cards: bool = True, video: bool = False) -> int:
         freed += _size(c["shorts_video_path"])
         try:
             Path(c["shorts_video_path"]).unlink(missing_ok=True)
+            Path(c["shorts_video_path"]).with_suffix(".info.json").unlink(missing_ok=True)      # 완성 영상 안내 기록
         except OSError:
             pass
         fields["shorts_video_path"] = None

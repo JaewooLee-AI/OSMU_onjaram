@@ -58,7 +58,7 @@ def test_moving_preview_plays_and_estimates_length(tmp_path, no_paid_calls):
 
 
 def test_dialog_compares_chooses_and_plays(tmp_path, monkeypatch):
-    """창: 네 모양을 그리고, 한 모양이 실패해도 나머지는 보이고, 고르면 알려 준다."""
+    """창: 고를 수 있는 모양만 그리고, 한 모양이 실패해도 나머지는 보이고, 고르면 알려 준다."""
     from flet_app.views import shorts_preview_dialog as d
     from test_views_build import FakePage
 
@@ -90,7 +90,8 @@ def test_dialog_compares_chooses_and_plays(tmp_path, monkeypatch):
             fn(*a)
 
     page, chosen = Page(), []
-    d.open_shorts_preview(page, 1.0, sb, {"id": "c1", "brand_kit_id": None}, 45, lambda k: ShortsOptions(video_layout=k), "band", chosen.append)
+    d.open_shorts_preview(page, 1.0, sb, {"id": "c1", "brand_kit_id": None}, 45, lambda k: ShortsOptions(video_layout=k), "band", chosen.append,
+                          layouts=["graphic", "typo", "band", "full"], recommended="typo")
 
     def walk(c):
         if c is None or isinstance(c, (str, int, float)):
@@ -104,12 +105,22 @@ def test_dialog_compares_chooses_and_plays(tmp_path, monkeypatch):
 
     texts = [getattr(c, "value", "") or "" for c in walk(page.dlg.content)]
     assert any("시험 오류" in str(t) for t in texts) and any(str(t).startswith("영상 띠 · 1 /") for t in texts)
-    assert len(buttons("이 모양으로")) == 3                                 # 지금 고른 모양에는 없다
+    assert len(buttons("이 모양 선택")) == 4                                 # 모양마다 하나씩
     buttons("움직이는 미리보기")[0].on_click(None)
-    assert buttons("장면별로 보기") and buttons("음악과 함께 크게 보기")
+    assert buttons("장면별로 보기") and buttons("크게 보기 (목소리 없음)")
     assert any("사진을 못 읽음" in str(getattr(c, "value", "")) for c in walk(page.dlg.content))
-    buttons("이 모양으로")[0].on_click(None)
-    assert chosen == ["typo"] and page.dlg is None
+    buttons("이 모양 선택")[0].on_click(None)
+    assert chosen == ["graphic"] and page.dlg is None
+
+
+def test_only_the_two_looks_are_offered_unless_needed(tmp_path):
+    from cards.schema import MediaAsset
+    sb = _sb(tmp_path)
+    sb.assets = [a for a in sb.assets if a.kind == "image"]
+    assert shorts_preview.choices(sb) == ["graphic", "typo"] and shorts_preview.choices(sb, "card") == ["graphic", "typo", "card"]
+    sb.assets.append(MediaAsset(id="V9", kind="video", path="v.mp4", source="user"))
+    assert shorts_preview.choices(sb) == ["graphic", "typo", "band"]
+    assert shorts_preview.choices(sb, every=True) == list(shorts_preview.LAYOUTS)
 
 
 @pytest.fixture

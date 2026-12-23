@@ -3,6 +3,7 @@
 탭을 열면 이미 그려 둔 카드 그림을 기다림 없이 먼저 보여 주고(`open`), 뒤에서 쇼츠 장면 화면을 그려 다 되면 바꿔 끼운다.
 설정·대본이 바뀌면 `refresh()`: 잠깐(STILL_WAIT) 쉰 뒤 장면 화면을 다시 그린다(보던 그림은 그대로 두고 구석에 표시만).
 움직이는 미리보기는 버튼을 눌렀을 때만 만들고, 만드는 동안 진행률과 [취소]를 보여 준다(취소하면 FFmpeg까지 바로 멈춤).
+만들어 둔 완성 영상(목소리 포함)은 맨 위 상자에서 바로 연다 — 목소리 없는 미리보기를 완성본으로 여기지 않게 화면에도 '목소리 없음'을 표시한다.
 마지막 요청만 살린다(세대 번호). AI·음성 호출이 없어 비용이 없고 결과는 데이터 폴더 previews/shorts_panel/에만 둔다.
 """
 from __future__ import annotations
@@ -63,8 +64,11 @@ class ShortsPanel:
     """request() → {sb, campaign, seconds, options, key} | None. 화면의 지금 값을 모아 주는 함수(칸의 수정도 이때 저장).
     key가 같으면 다시 그리지 않는다."""
 
-    def __init__(self, page: ft.Page, scale: float, request: Callable[[], dict | None]):
+    def __init__(self, page: ft.Page, scale: float, request: Callable[[], dict | None],
+                 finished: Callable[[], dict | None] | None = None, make: Callable[[], None] | None = None):
         self.page, self.scale, self.request = page, scale, request
+        self.finished = finished or (lambda: None)      # 만들어 둔 완성 영상 {path, title, changed, relook}
+        self.make = make or (lambda: None)              # [쇼츠 영상 만들기]와 같은 일(확인 창)
         self.gen, self.key, self.n = 0, None, 0
         self.stills: list[str] = []
         self.cards: list[str] = []            # 쇼츠 화면이 준비될 때까지 먼저 보여 줄 카드 그림
@@ -79,11 +83,13 @@ class ShortsPanel:
         self.next_btn = ft.IconButton(ft.Icons.CHEVRON_RIGHT, on_click=lambda e: self.show(self.n + 1))
         self.strip = ft.Row(spacing=6, width=WIDTH)
         self.play_btn = ft.FilledButton("움직이는 미리보기", icon=ft.Icons.PLAY_ARROW, on_click=self.toggle)
-        self.sound_btn = ft.OutlinedButton("음악과 함께 크게 보기", icon=ft.Icons.OPEN_IN_NEW, visible=False,
+        self.sound_btn = ft.OutlinedButton("크게 보기 (목소리 없음)", icon=ft.Icons.OPEN_IN_NEW, visible=False,
                                            on_click=lambda e: self.movie and open_folder(self.movie["mp4"]),
-                                           tooltip="PC의 동영상 플레이어로 엽니다. 목소리는 없고, 고른 배경 음악이 있으면 들립니다.")
+                                           tooltip="미리보기를 PC의 동영상 플레이어로 엽니다. 목소리는 없고, 고른 배경 음악만 들립니다.")
+        self.done_box = ft.Container(visible=False, width=WIDTH)
         self.note = ft.Text("", size=fs(10, scale), color=BRAND_COLORS["text_muted"], width=WIDTH)
         self.view = ft.Column([
+            self.done_box,
             ft.Row([self.screen], alignment=ft.MainAxisAlignment.CENTER, width=WIDTH),
             ft.Row([self.prev_btn, self.where, self.next_btn], alignment=ft.MainAxisAlignment.CENTER, width=WIDTH),
             self.strip, ft.Row([self.play_btn, self.sound_btn], spacing=8, wrap=True, width=WIDTH), self.note,
@@ -154,7 +160,7 @@ class ShortsPanel:
         base = os.path.join(preview.PREVIEW_DIR, "shorts_panel")
         out = os.path.join(base, f"{time.strftime('%H%M%S')}-{gen}")
         try:
-            sb, self.temp = shorts_preview.working_copy(job["sb"], job["campaign"].get("brand_kit_id"), job["seconds"], job["options"].video_layout)
+            sb, self.temp = shorts_preview.working_copy(job["sb"], job["campaign"].get("brand_kit_id"), job["seconds"])
             stills = shorts_preview.layout_stills(sb, os.path.join(out, "stills"), job["options"].video_layout,
                                                   stop=lambda: gen != self.gen)
             self._check(gen)
@@ -226,7 +232,11 @@ class ShortsPanel:
 
     def _draw_screen(self) -> None:
         if self.playing and self.movie:
-            self.screen.content = ft.Image(src=self.movie["b64"], width=BIG[0], height=BIG[1], fit=ft.BoxFit.CONTAIN, gapless_playback=True)
+            self.screen.content = ft.Stack([
+                ft.Image(src=self.movie["b64"], width=BIG[0], height=BIG[1], fit=ft.BoxFit.CONTAIN, gapless_playback=True),
+                ft.Container(ft.Text("🔇 미리보기 · 목소리 없음", color="#FFFFFF", size=fs(10, self.scale)), left=8, bottom=8,
+                             bgcolor="#99000000", border_radius=12, padding=ft.Padding.symmetric(horizontal=9, vertical=5)),
+            ], width=BIG[0], height=BIG[1])
             return _u(self.screen)
         pics, center = self.pictures(), dict(width=BIG[0], height=BIG[1], alignment=ft.Alignment.CENTER)
         if not pics:
@@ -251,9 +261,42 @@ class ShortsPanel:
         self.screen.content = ft.Stack(layers, width=BIG[0], height=BIG[1])
         _u(self.screen)
 
+    def _draw_done(self) -> None:
+        done = self.finished()
+        self.done_box.visible = done is not None
+        if done is None:
+            return
+        old = bool(done["relook"] or done["changed"])
+        rows: list[ft.Control] = []
+        if old:                                         # 완성 영상이 지금 고른 것과 다르다 → 무엇을 눌러야 바뀌는지가 먼저 보이게
+            if done["relook"]:
+                was, now = done["relook"]
+                head = f"⚠️ 완성 영상은 아직 '{now}' 모양이 아닙니다" if was else f"⚠️ 완성 영상이 '{now}' 모양이 아닐 수 있습니다"
+                why = (f"완성 영상은 '{was}' 모양이고, 미리보기만 '{now}' 모양으로 바뀌었습니다. " if was else "어떤 모양으로 만들었는지 기록이 없는 영상입니다. ")
+                label = f"'{now}' 모양으로 영상 만들기"
+            else:
+                head, why, label = "⚠️ 완성 영상은 고치기 전 내용입니다", "영상을 만든 뒤 대본이나 카드가 바뀌었습니다. ", "바뀐 내용으로 영상 만들기"
+            rows += [ft.Text(head, size=fs(13, self.scale), font_family=FONT_BOLD, color="#8A6D3B"),
+                     ft.Text(why + "아래 버튼을 누르면 완성 영상이 새로 만들어집니다.", size=fs(11, self.scale)),
+                     ft.FilledButton(label, icon=ft.Icons.MOVIE, on_click=lambda e: self.make(), disabled=not ffmpeg_tools.available())]
+        else:
+            rows.append(ft.Text(f"🎬 {done['title']}", size=fs(12, self.scale), font_family=FONT_BOLD, color=BRAND_COLORS["primary_dark"]))
+        see = ft.OutlinedButton if old else ft.FilledButton
+        rows.append(ft.Row([see("예전 영상 보기" if old else "완성 영상 보기", icon=ft.Icons.PLAY_CIRCLE_OUTLINE, on_click=lambda e: open_folder(done["path"]),
+                                tooltip="PC의 동영상 플레이어로 만들어 둔 쇼츠를 엽니다."),
+                            ft.OutlinedButton("폴더 열기", icon=ft.Icons.FOLDER_OPEN, on_click=lambda e: open_folder(os.path.dirname(done["path"])))],
+                           spacing=8, wrap=True))
+        if old:
+            rows.append(ft.Text(done["title"].replace("완성 영상", "예전 영상", 1), size=fs(10, self.scale), color=BRAND_COLORS["text_muted"]))
+        rows.append(ft.Text("아래 화면은 목소리 없는 미리보기입니다.", size=fs(10, self.scale), color=BRAND_COLORS["text_muted"]))
+        self.done_box.content = ft.Column(rows, spacing=6, tight=True)
+        self.done_box.padding, self.done_box.border_radius = 10, 10
+        self.done_box.bgcolor, self.done_box.border = ("#FFF8E8", ft.Border.all(1, "#C9A24B")) if old else (SURFACE["card"], ft.Border.all(1, BRAND_COLORS["primary"]))
+
     def draw(self) -> None:
         pics = self.pictures()
         count, on_cards = len(pics), not self.stills
+        self._draw_done()
         self._draw_screen()
         if self.playing and self.movie:
             self.where.value = f"움직이는 미리보기 · 약 {self.movie['seconds']:.0f}초"

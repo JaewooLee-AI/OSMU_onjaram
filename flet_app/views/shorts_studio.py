@@ -9,11 +9,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import os
+import time
 
 import flet as ft
 
-from cards import ffmpeg_tools, shorts_script, tts
+from cards import design_templates, ffmpeg_tools, preview, shorts_preview, shorts_script, tts
 from cards.paths import EXPORTS_DIR
 from cards.shorts_renderer import ShortsOptions, ShortsRendererService
 from core import repo
@@ -105,8 +108,109 @@ def render_video(campaign_id: str, sb, voice: str, frame_style: str, progress=No
                                 text_motion=text_motion, transition=transition, video_layout=video_layout, video_speed=video_speed,
                                 music=music, music_volume=music_volume)))
     repo.update_campaign(campaign_id, shorts_video_path=path)
+    native = design_templates.native_shorts(design_templates.get(sb.design_id).layout)      # 이전 디자인에는 쇼츠 모양이 없다
+    _write_info(path, sb, renderer.last_tts_engine, voice, video_layout if native else "")
     return (path + "".join(f"\nℹ️ {n}" for n in renderer.last_notes)
             + (("\n⚠️ " + " / ".join(renderer.last_warnings)) if renderer.last_warnings else ""))
+
+
+# --- 완성 영상: 미리보기(목소리 없음)와 헷갈리지 않게 어떤 목소리로 언제 만들었는지 함께 보여 준다 ---
+def _script_key(sb) -> str:
+    """완성 영상에 들어간 내용의 지문(카드 글·디자인·대본·장면별 사진) — 만든 뒤 바뀌었는지 알아보는 데 쓴다."""
+    parts = [shorts_script.card_hash(sb), sb.design_id, [(s.narration_script, s.asset_id, s.clip_start) for s in sb.shorts_scenes]]
+    if any(s.screen for s in sb.shorts_scenes):                 # 짧은 대본: 화면 문장도 영상에 들어간다
+        parts.append([(s.screen, s.screen_note) for s in sb.shorts_scenes])
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()[:16]
+
+
+def _info_path(video: str) -> str:
+    return os.path.splitext(video)[0] + ".info.json"
+
+
+def _write_info(video: str, sb, engine: str, voice: str, layout: str = "") -> None:
+    kind = "silent" if voice == "silent" else ("free" if "gtts" in (engine or "") else "voice")
+    try:
+        with open(_info_path(video), "w", encoding="utf-8") as f:
+            json.dump({"voice": kind, "script": _script_key(sb), "layout": layout}, f)
+    except OSError:
+        pass                                  # 안내용 기록일 뿐이라 영상은 그대로 쓴다
+
+
+def finished_video(campaign: dict | None, sb, layout: str = "") -> dict | None:
+    """만들어 둔 완성 영상 → {path, title, changed, relook}. 없으면 None. changed: 만든 뒤 대본·카드가 바뀜(기록이 없는 예전 영상은 False).
+    relook: 지금 고른 모양(layout)이 영상의 모양과 다르면 (영상의 모양 이름, 지금 모양 이름). 모양 기록이 없는 영상은 다를 수 있으므로 ('', 지금 모양 이름)."""
+    path = (campaign or {}).get("shorts_video_path")
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        with open(_info_path(path), encoding="utf-8") as f:
+            info = json.load(f)
+    except (OSError, ValueError):
+        info = {}
+    said = {"voice": "목소리 포함", "free": "무료 음성", "silent": "🔇 목소리 없이 만든 테스트 영상"}.get(info.get("voice"), "")
+    names, had = shorts_preview.LAYOUT_NAMES, info.get("layout") or ""
+    when = time.strftime("%m월 %d일 %H:%M", time.localtime(os.path.getmtime(path)))
+    secs = ffmpeg_tools.probe_duration(path)
+    return {"path": path, "title": " · ".join(x for x in ("완성 영상", names.get(had, ""), said, f"{secs:.0f}초" if secs else "", when) if x),
+            "changed": bool(info.get("script")) and sb is not None and info["script"] != _script_key(sb),
+            "relook": (names.get(had, ""), names[layout]) if layout in names and had != layout else None}
+
+
+# --- 목소리 미리 듣기: 영상을 만들기 전에 첫 장면 대본을 고른 목소리로 듣는다 ---
+SAMPLE_TEXT = "안녕하세요. 당신의 마음이 쉬어가는 곳, 온자람입니다."
+
+
+def sample_text(sb) -> str:
+    """미리 들을 글: 첫 장면 대본(영상을 만들 때 그 음성을 다시 써서 비용이 더 들지 않는다). 대본이 없으면 인사말."""
+    said = [s.narration_script.strip() for s in (sb.shorts_scenes if sb is not None else []) if (s.narration_script or "").strip()]
+    return said[0] if said else SAMPLE_TEXT
+
+
+def _tts_cache(campaign_id: str) -> str:
+    return os.path.join(EXPORTS_DIR, "shorts", campaign_id, "tts_cache")
+
+
+def sample_is_free(campaign_id: str, sb, voice: str) -> bool:
+    """비용 없이 바로 들을 수 있는가(무료 음성이거나, 같은 글·목소리로 이미 만든 음성이 있음)."""
+    if voice == "free":
+        return True
+    try:
+        return os.path.exists(tts.GeminiTTS(voice, _tts_cache(campaign_id))._cache_path(sample_text(sb)))
+    except tts.TtsUnavailable:
+        return True                           # 만들 수 없는 상태 — 비용을 묻지 않고 바로 원인을 알린다
+
+
+def voice_is_ready(campaign_id: str, sb, voice: str) -> bool:
+    """대본 전체의 음성이 이미 만들어져 있어, 영상을 다시 만들어도 음성 비용이 들지 않는가(예: 쇼츠 모양만 바꿈)."""
+    if voice in ("free", "silent"):
+        return True
+    try:
+        engine = tts.GeminiTTS(voice, _tts_cache(campaign_id))
+    except tts.TtsUnavailable:
+        return False
+    said = [s.narration_script.strip() for s in sb.shorts_scenes if (s.narration_script or "").strip()]
+    return bool(said) and all(os.path.exists(engine._cache_path(t)) for t in said)
+
+
+def voice_sample(campaign_id: str, sb, voice: str, tts_call=None) -> str:
+    """첫 장면 음성 파일 경로. 다른 음성으로 몰래 바꾸지 않는다 — 만들 수 없으면 까닭을 담은 예외."""
+    text, folder = sample_text(sb), os.path.join(preview.PREVIEW_DIR, "voice")
+    os.makedirs(folder, exist_ok=True)
+    out = os.path.join(folder, "목소리_미리듣기")
+    if voice == "free":
+        path, engine = ShortsRendererService(export_dir=folder)._free_tts_scene(text, out, 1.0)
+        if engine != "gtts":
+            raise RuntimeError("무료 음성(gTTS)을 만들지 못했습니다. 인터넷 연결을 확인하거나 다른 목소리를 고르세요.")
+        return path
+    engine = tts.GeminiTTS(voice, _tts_cache(campaign_id), call=tts_call)
+    try:
+        asyncio.run(engine.synthesize_all([text], [out + ".wav"]))
+    except tts.TtsUnavailable:
+        raise
+    except Exception as exc:  # noqa: BLE001 — 화면에 까닭을 알린다
+        raise RuntimeError(f"목소리를 만들지 못했습니다({type(exc).__name__}: {str(exc)[:200]}). "
+                           "설정 → 🤖 AI 연결·모델에서 음성 모델과 Google 키를, 그리고 인터넷 연결을 확인해 주세요.") from exc
+    return out + ".wav"
 
 
 def build_shorts_tab(page: ft.Page, campaign: dict, scale: float, reload=None) -> ft.Control:

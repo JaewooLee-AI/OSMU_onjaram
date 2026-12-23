@@ -54,6 +54,7 @@ CARD_TOKENS = {
     "copy": {
         "cover_label": "", "band_tag": "ONJARAM", "band_tag_shorts": "ONJARAM", "shorts_badge": "온자람",
         "qr_caption": "QR을 찍으면 상담 안내로 연결됩니다", "cta_tag": "상담 문의",
+        "cta_save": "저장해 두고, 지칠 때 다시 꺼내 보세요", "cta_takeaway": "당신의 마음이 쉬어가는 곳",   # = SLOGAN_SUB
         "next": "넘겨 보기 →", "phone_prefix": "상담", "phone_prefix_report": "상담",
     },
 }

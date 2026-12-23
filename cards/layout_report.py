@@ -43,7 +43,7 @@ class ReportLayoutMixin:
 
     # --- 색 ----------------------------------------------------------------
     def _rp_colors(self, ctx):
-        from cards.card_renderer import luminance, mix
+        from cards.card_renderer import luminance, mix, muted_ink
         c = ctx.c
         styled_dark = bool((ctx.slide.style or {}).get("bg")) and luminance(c.background) < 0.45
         if ctx.design.variant == "dark" or styled_dark:
@@ -52,7 +52,7 @@ class ReportLayoutMixin:
             first = c.accent if luminance(c.accent) >= 0.5 else gold
             return {
                 "bg": bg, "band": mix(bg, T.BLACK, 0.28), "band_ink": T.IVORY, "chip": mix(bg, T.IVORY, 0.14),
-                "ink": T.IVORY, "text": T.IVORY_TEXT, "muted": mix(bg, T.IVORY, 0.58), "line": mix(bg, T.IVORY, 0.20),
+                "ink": T.IVORY, "text": T.IVORY_TEXT, "muted": muted_ink(T.IVORY, [bg, mix(bg, T.IVORY, 0.08)], 0.42), "line": mix(bg, T.IVORY, 0.20),
                 "rule": mix(bg, gold, 0.72), "panel": mix(bg, T.IVORY, 0.08), "num": gold,
                 "seal": gold, "accent": first, "gold": gold, "first": first, "navy": mix(bg, T.BLACK, 0.30),
                 "deep": mix(bg, T.BLACK, 0.45), "solid": mix(bg, T.BLACK, 0.30), "solid_ink": T.IVORY, "dark": True,
@@ -62,7 +62,7 @@ class ReportLayoutMixin:
         sand = mix(c.background, T.SAND_MIX, 0.26) if luminance(c.background) > 0.7 else mix(c.background, T.WHITE, 0.08)
         return {
             "bg": c.background, "band": navy, "band_ink": T.IVORY, "chip": mix(navy, T.IVORY, 0.14),
-            "ink": navy, "text": mix(navy, T.CHARCOAL, 0.55), "muted": mix(navy, c.background, 0.46),
+            "ink": navy, "text": mix(navy, T.CHARCOAL, 0.55), "muted": muted_ink(navy, [c.background, sand], 0.46),
             "line": mix(navy, c.background, 0.84), "rule": navy, "panel": sand,
             "num": navy, "seal": gold, "accent": c.accent, "gold": gold, "first": c.accent, "navy": navy,
             "deep": mix(navy, T.BLACK, 0.45),
@@ -341,6 +341,30 @@ class ReportLayoutMixin:
                          left_weight="semibold", right_weight=r_weight, right_size=r_size)
 
     # --- 본체 ----------------------------------------------------------------
+    def _rp_big(self, img, draw, ctx, k, photo, t: str, top: int) -> bool:
+        """사진을 크게 쓰는 배치(cards/layout_big.py) — 위 네이비 띠 바로 아래부터. 해당이 없거나 자리가 모자라면 False."""
+        P, foot_top = self.RP_PAD, self.HEIGHT - 92 - 26
+        self._ed_fs = self._rp_fs
+        if ctx.big.get("photo"):
+            return self._big_body(img, ctx, k, photo, _lines(ctx.slide.body_content, 6), top, P, self._rp_paragraph, ctx.big["photo"],
+                                  lambda d: self._rp_kicker(d, k, top + 38, KICKERS.get(t, "")), lambda: self._rp_footer(draw, ctx, k),
+                                  foot_top, self._rp_fs)
+        if not ctx.big.get("band"):
+            return False
+        if t == "call_to_action":
+            if not self._big_cta(img, draw, ctx, k, photo, top, P, foot_top, 10):
+                return False
+        else:
+            items = _lines(ctx.slide.body_content, 6)
+            take = 92 if take_mode(ctx.slide) != "none" else 0
+            if not self._big_steps(img, draw, ctx, k, photo, items, top, P, foot_top - take - (34 if take else 0),
+                                   lambda b: self._rp_rows(draw, ctx, k, items, b, "number")):
+                return False
+            if take:
+                draw_take_line(self, draw, ctx, k, (P, foot_top - 92, self.WIDTH - P, foot_top))
+        self._rp_footer(draw, ctx, k)
+        return True
+
     def _layout_rp(self, ctx, photo: Optional[Image.Image]) -> Image.Image:
         from cards.card_renderer import normalize_table
 
@@ -364,8 +388,12 @@ class ReportLayoutMixin:
         y = self._rp_band(draw, ctx, k, series)
         is_shorts = getattr(self, "ED_SHORTS", False)
         if t == "cover" and (not is_shorts or photo is None):
+            if not is_shorts and ctx.big.get("cover") and self._big_cover(img, ctx, k, photo, y, P, ctx.big["cover"]):
+                return img
             # 표지 전용 화면: 네이비 띠 아래로 사진을 가득 깔고 큰 제목(쇼츠는 사진이 없을 때만)
             self._hero_cover(img, ctx, k, photo, y, P, 10, label="" if series else T.COPY["cover_label"], page_tag=False)   # 시리즈 이름은 위 띠에 이미 있다
+            return img
+        if not is_shorts and photo is not None and self._rp_big(img, draw, ctx, k, photo, t, y):
             return img
         y += 38
         # 쇼츠는 요약 띠·바닥글을 그리지 않고(자막이 그 자리를 맡는다) 내용 칸을 자막 바로 위까지 쓴다

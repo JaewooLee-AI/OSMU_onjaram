@@ -17,6 +17,7 @@ import os
 import shutil
 import threading
 import time
+from types import SimpleNamespace
 
 import flet as ft
 
@@ -25,7 +26,7 @@ from flet_app import image_look, video_upload
 from flet_app.save_dialog import is_web, save_bytes, zip_files
 
 from cards.schema import CARD_ASPECT_LABELS, CARD_ASPECTS
-from cards import ai_video, bgm, card_types, design_templates, edit as card_edit, ffmpeg_tools, images, preview, shorts_ed, shorts_preview, shorts_script, tts
+from cards import ai_video, bgm, card_types, design_templates, edit as card_edit, ffmpeg_tools, images, photo_layout, preview, shorts_ed, shorts_preview, shorts_script, tts
 from cards.paths import EXPORTS_DIR
 from cards.shorts_renderer import ShortsOptions
 from core import repo, storage
@@ -45,7 +46,8 @@ from flet_app.views.card_types_view import _src
 from flet_app.views.shorts_panel import ShortsPanel
 from flet_app.views.shorts_preview_dialog import open_shorts_preview
 from flet_app.views.shorts_studio import (
-    MOTION_OPTIONS, TEXT_MOTION_OPTIONS, TRANSITION_OPTIONS, describe_voice_estimate, estimate_voice, render_video, voice_note,
+    MOTION_OPTIONS, TEXT_MOTION_OPTIONS, TRANSITION_OPTIONS, describe_voice_estimate, estimate_voice, finished_video, render_video, voice_is_ready,
+    sample_is_free, sample_text, voice_note, voice_sample,
 )
 from flet_app.views.workbench_view import _label
 from flet_app.views.asset_vault_view import open_vault_picker
@@ -186,6 +188,47 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
             _u(left_box)
 
     logo_dd.on_select = on_logo
+    cover_dd = ft.Dropdown(label="표지 모양", width=270, dense=True, value="auto",
+                           options=[ft.DropdownOption(key=k, text=v) for k, v in photo_layout.COVER_CHOICES.items()])
+    fit_dd = ft.Dropdown(label="카드 속 사진", width=300, dense=True, value="auto",
+                         options=[ft.DropdownOption(key=k, text=v) for k, v in photo_layout.PHOTO_FITS.items()])
+    look_note = ft.Text("", size=fs(10, scale), color=BRAND_COLORS["text_muted"])
+
+    def show_look_note() -> None:
+        """고른 표지·사진 모양에서 알아야 할 점 한 줄."""
+        on = photo_layout.supported(design_dd.value or design_templates.DEFAULT_ID)
+        cover_dd.disabled = fit_dd.disabled = not on
+        notes = []
+        if not on:
+            notes.append("표지 모양·카드 속 사진 크기는 온자람 디자인에서만 고를 수 있습니다.")
+        else:
+            if cover_dd.value == "quote":
+                notes.append("⚠️ 따옴표가 붙으면 실제 내담자의 말처럼 보일 수 있습니다. 누구나 느낄 법한 보편적인 문장만 쓰세요.")
+            elif cover_dd.value == "type":
+                notes.append("'큰 글자만' 표지에는 사진이 보이지 않습니다. 이미 넣은 표지 사진은 상담 안내 카드와 쇼츠에 쓰입니다.")
+            elif cover_dd.value == "auto" and S["sb"] is not None and S["sb"].brand_elements.cover_style:
+                notes.append(f"이 글의 표지: {photo_layout.COVER_STYLES.get(S['sb'].brand_elements.cover_style, '')}")
+            if fit_dd.value == "fill":
+                notes.append("⚠️ 내 사진도 화면에 꽉 채워 가장자리가 잘립니다. 사람 얼굴이 잘리지 않았는지 확인하세요.")
+        look_note.value = " ".join(notes)
+
+    def on_look(e: ft.Event | None = None) -> None:
+        """표지 모양·사진 크기를 이미 만든 카드에도 저장한다(그림은 '다시 그리기'로)."""
+        sb = S["sb"]
+        if sb is not None:
+            el = sb.brand_elements
+            if el.cover_choice != cover_dd.value or not el.cover_style:
+                el.cover_choice = cover_dd.value
+                el.cover_style = outputs.cover_style(S["cid"], cover_dd.value, [a for a in sb.assets if a.source == "user"], sb.design_id)
+            el.photo_fit = fit_dd.value
+            save_storyboard(S["cid"], sb)
+            draw_left()
+            _u(left_box)
+        refresh_photo_note()
+        for c in (look_note, photo_note):
+            _u(c)
+
+    cover_dd.on_select = fit_dd.on_select = on_look
     type_hint = ft.Text("", size=fs(11, scale), color=BRAND_COLORS["text_muted"])
     mode_dd = ft.Dropdown(label="이미지", width=330, dense=True, value="own_first",
                           options=[ft.DropdownOption(key=k, text=v) for k, v in images.IMAGE_MODES.items()])
@@ -260,7 +303,9 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
             n = int(count_dd.value or 0) or None
             seq = (card_types.free_sequence(pack, n) if (pack and n) else card_types.expand_sequence(pack, None)) if pack else []
             design = design_templates.get(design_templates.with_palette(design_dd.value, palette_dd.value) or design_templates.DEFAULT_ID)
-            slots = sum(1 for s in seq if s["archetype"] in images.PHOTO_TYPES and design.uses_photo(s["archetype"]))
+            no_cover = cover_dd.value == "type" and photo_layout.supported(design.id)      # '큰 글자만' 표지에는 사진 칸이 없다
+            slots = sum(1 for s in seq if s["archetype"] in images.PHOTO_TYPES and design.uses_photo(s["archetype"])
+                        and not (no_cover and s["archetype"] == "cover"))
             cp = S.get("campaign") or {}
             photo_note.value = (f"쓸 수 있는 사진 {have}장(블로그 {len(cp.get('storage_file_paths') or [])} + 카드 전용 {len(cp.get('card_photo_paths') or [])}) "
                                 f"· 이 설정에서 사진이 들어가는 카드 {slots}장")
@@ -271,10 +316,11 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
         extras_text.value = (f"⚠️ 블로그 사진 목록에 본문에 쓰이지 않은 사진이 {len(extras)}장 있습니다. 네이버 게시 때 글 맨 뒤에 붙을 수 있어요. "
                              "카드를 위해 올린 사진이라면 카드 전용으로 옮기세요.") if extras else ""
         extras_box.data = extras
+        show_look_note()
         aspect_dd.disabled = not follows_aspect()
         aspect_note.value = "" if follows_aspect() else "카드 크기는 온자람 디자인·3단 디자인에서만 바꿀 수 있습니다(지금 디자인은 4:5로 그립니다)."
         render_presets()
-        for c in (photo_note, aspect_dd, aspect_note, extras_box, preset_row):
+        for c in (photo_note, look_note, cover_dd, fit_dd, aspect_dd, aspect_note, extras_box, preset_row):
             _u(c)
 
     def sync_type() -> None:
@@ -332,6 +378,9 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
                 if sb is not None:
                     own = True
                     sb.brand_elements.logo = logo_dd.value
+                    sb.brand_elements.cover_style = outputs.cover_style(S["cid"], cover_dd.value, sb.assets, chosen)
+                    sb.brand_elements.photo_fit = fit_dd.value
+                    images.apply_mode(sb)          # 표지 모양에 따라 사진 칸이 달라진다
                     mine = list(zip([c.slide_type for c in sb.card_slides], render_preview_cards(sb, chosen, aspect)))
                     idx = compare_indexes(sb)
                     for d in design_templates.choices():
@@ -514,6 +563,7 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
                 aspect=aspect_dd.value if follows_aspect() else "4:5",
                 use_ai=ai_switch.value, image_mode=mode_dd.value, source=source_field.value or None,
                 count=None if one else int(count_dd.value or 0) or None, logo=logo_dd.value,
+                cover=cover_dd.value, photo_fit=fit_dd.value,
             )
             progress("카드를 그리는 중…")
             paths = render_storyboard(S["cid"], sb)
@@ -547,6 +597,7 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
                          preset_row,
                          ft.Row([type_dd, design_dd, palette_dd, aspect_dd, logo_dd, ft.OutlinedButton("미리보기·디자인 비교", icon=ft.Icons.IMAGE_OUTLINED, on_click=on_preview)],
                                 spacing=8, wrap=True), aspect_note,
+                         ft.Row([cover_dd, fit_dd], spacing=8, wrap=True), look_note,
                          type_hint, extras_box, ft.Row([count_dd, ft.OutlinedButton("카드용 사진 올리기", icon=ft.Icons.ADD_PHOTO_ALTERNATE, on_click=on_pick_photos),
                                                          ft.OutlinedButton("보관함에서 고르기", icon=ft.Icons.COLLECTIONS_OUTLINED, on_click=on_pick_from_vault),
                                                          ft.OutlinedButton("쇼츠용 동영상 올리기", icon=ft.Icons.VIDEO_CALL, on_click=on_pick_videos),
@@ -984,21 +1035,46 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
     short_ai = ft.Switch(label="AI로 내레이션 다듬기", value=outputs.has_ai_planner(),
                          tooltip="켜면 [카드에서 대본 만들기] 때 글쓰기 모델을 한 번 불러 카드 문장을 듣기 좋은 말투로 풀어 씁니다(카드에 없는 사실은 쓰지 않음). 글쓰기 모델이 없으면 꺼진 채로 시작합니다.")
     LAYOUT_NOTE = {
-        "typo": "카드 내용을 화면에 충실하게 담습니다: 제목·요약·본문·항목이 장면 시작에 차례로 나타난 뒤 멈춰서 읽을 수 있고(자막을 음성에 맞추지 않음), "
-                "강조어에는 형광펜이 칠해집니다. 가로 영상·사진은 제목 아래 창에, 세로 영상·사진은 화면 가득, 미디어가 없으면 글자만으로 채웁니다. "
-                "대본은 화면에 보이는 카드 내용을 빠짐없이 읽고, 그래도 화면 글자를 읽을 시간이 모자라면 그 장면을 최대 1초 늘립니다. '글자 움직임'을 '없음'으로 하면 글자가 처음부터 보입니다(장면 전환 효과는 쓰지 않음).",
+        "graphic": "글자가 화면을 가득 채우고, 목소리가 쉬는 곳에서 다음 문장으로 바뀝니다. 장면마다 배치가 달라집니다(사진 위 큰 글자 · 글자 속으로 보이는 사진 · "
+                   "두 색으로 갈라지는 화면 · 흩어졌다 모이는 글자). 배치와 색의 순서는 최근에 만든 글과 겹치지 않게 앱이 고릅니다.",
+        "typo": "카드처럼 제목·항목·요약을 한 화면에 모아 보여 주고, 사진은 크게 깝니다. 장면 시작에 차례로 나타난 뒤 멈춰서 읽을 수 있어 일정·비용·방법을 알리는 글에 좋습니다.",
         "band": "위 띠에 시리즈 이름과 제목, 가운데 영상 창, 아래 띠에 지금 읽는 문장(큰 자막)이 나옵니다. 올린 영상은 장면 순서대로 이어서 재생되고(없으면 사진이 확대·축소로 움직임), "
                 "영상 전체가 보이도록 맞추고 양옆은 같은 영상을 흐리게 깝니다. 특정 장면만 다른 영상·사진을 쓰려면 아래 대본에서 고르세요. "
                 "단계·체크·안내·숫자 장면은 아래 띠에 내용 패널이 음성에 맞춰 나타나고(자막은 생략), 비교표는 카드 모양입니다.",
         "full": "올린 영상(없으면 사진)을 화면 전체에 깔고 위에 시리즈 이름과 제목, 아래에 자막을 얹습니다. 단계·체크·안내·숫자 장면은 영상 위 반투명 패널로 나옵니다. 비교표는 카드 모양입니다.",
         "card": "예전 모양: 카드 디자인을 그대로 9:16으로 그리고 사진 칸 안에서만 사진·영상이 움직입니다. 목록 칸이 음성에 맞춰 하나씩 나타납니다.",
     }
-    layout_dd = ft.Dropdown(label="쇼츠 모양", width=340, dense=True, value="typo",
-                            options=[ft.DropdownOption(key="typo", text="글자 중심 (카드 내용 + 글자 움직임) — 권장"),
-                                     ft.DropdownOption(key="band", text="영상 띠 모양 (위 제목·가운데 영상·아래 자막)"),
-                                     ft.DropdownOption(key="full", text="영상 전체 화면 (영상 위에 글자)"),
-                                     ft.DropdownOption(key="card", text="카드 모양 (예전, 텍스트 기반)")])
+    LAYOUT_LABELS = {"graphic": "타이포그래픽 (글자가 화면을 채움)", "typo": "카드형 (제목·항목·사진을 한눈에)",
+                     "band": "영상 띠 (위 제목·가운데 동영상·아래 자막)", "full": "영상 전체 화면 (이전 모양)", "card": "카드 모양 (이전 모양)"}
+    layout_dd = ft.Dropdown(label="쇼츠 모양", width=390, dense=True, value="graphic")
     layout_note = ft.Text("", size=fs(10, scale), color=BRAND_COLORS["text_muted"])
+    kind_note = ft.Text("", size=fs(11, scale), color="#8A6D3B", visible=False)
+
+    def recommended() -> tuple[str, str]:
+        return shorts_script.recommend_layout(S["sb"], (S.get("campaign") or {}).get("post_type") or "")
+
+    def layout_now() -> str:
+        """이 글에서 고른 쇼츠 모양. 고르지 않았으면 글에 맞는 추천 모양."""
+        sb = S["sb"]
+        picked = sb.shorts_layout if sb is not None else ""
+        return picked if picked in shorts_ed.VIDEO_LAYOUTS else recommended()[0]
+
+    def layout_choices() -> list[str]:
+        return shorts_preview.choices(S["sb"], keep=layout_now(), every=design_templates.show_legacy())
+
+    def draw_layout() -> None:
+        best, why = recommended()
+        layout_dd.options = [ft.DropdownOption(key=k, text=LAYOUT_LABELS[k] + (" — 추천" if k == best else "")) for k in layout_choices()]
+        layout_dd.value = layout_now()
+        transition_dd.visible = not shorts_native(S["sb"]) or layout_now() not in shorts_preview.MAIN_LAYOUTS      # 두 모양은 저마다의 넘김이 있다
+        layout_note.value = LAYOUT_NOTE[layout_now()] + (f"\n{why} {shorts_preview.LAYOUT_NAMES[best]}을 추천합니다. 모양은 언제든 바꿀 수 있고, 바꿔도 대본은 그대로입니다."
+                                                         if best == layout_now() else f"\n이 글에는 {shorts_preview.LAYOUT_NAMES[best]}을 추천합니다({why}).")
+
+    def draw_kind_note() -> None:
+        """예전의 긴 대본이면 짧은 대본으로 다시 만들라고 알린다."""
+        sb = S["sb"]
+        kind_note.visible = sb is not None and shorts_native(sb) and shorts_script.is_long_script(sb)
+        kind_note.value = "⚠️ 지금 대본은 예전의 긴 대본(1분 이상)입니다. [카드에서 대본 만들기]를 누르면 30~45초로 짧아집니다."
     speed_dd = ft.Dropdown(label="동영상 재생 속도", width=250, dense=True, value="auto",
                            options=[ft.DropdownOption(key="auto", text="자동 (짧으면 천천히)"), ft.DropdownOption(key="0.5", text="0.5배 (느리게)"),
                                     ft.DropdownOption(key="0.75", text="0.75배"), ft.DropdownOption(key="1", text="1배 (보통)"),
@@ -1024,20 +1100,33 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
         if sb is None or S["tab"] != "shorts" or not shorts_native(sb):
             return None
         apply_scenes(mark_fresh=False)
-        options, seconds = shorts_options(layout_dd.value or "typo"), int(seconds_dd.value)
+        options, seconds = shorts_options(layout_now()), int(seconds_dd.value)
         parts = [S["cid"], sb.model_dump(), card_look(sb), dataclasses.asdict(options), None if sb.shorts_scenes else seconds]
         return {"sb": sb, "campaign": S["campaign"], "seconds": seconds, "options": options,
                 "key": hashlib.sha256(json.dumps(parts, ensure_ascii=False, default=str).encode()).hexdigest()}
 
-    shorts_panel = ShortsPanel(page, scale, shorts_request)
+    def finished_now() -> dict | None:
+        """만들어 둔 완성 영상 — 지금 고른 모양·대본과 같은지도 함께."""
+        return finished_video(S["campaign"], S["sb"], layout_now() if shorts_native(S["sb"]) else "") if S["sb"] is not None else None
+
+    shorts_panel = ShortsPanel(page, scale, shorts_request, finished_now, lambda: ask_video())
 
     def shorts_changed(e: ft.Event | None = None) -> None:
         if S["tab"] == "shorts" and S["sb"] is not None and shorts_native(S["sb"]):
             shorts_panel.refresh()
 
     def on_layout(e: ft.Event | None = None) -> None:
-        layout_note.value = LAYOUT_NOTE[layout_dd.value or "typo"]
+        if S["sb"] is not None and layout_dd.value and layout_dd.value != S["sb"].shorts_layout:
+            S["sb"].shorts_layout = layout_dd.value              # 글마다 고른 모양을 기억한다
+            save_storyboard(S["cid"], S["sb"])
+        draw_layout()
+        _u(layout_dd)
+        _u(transition_dd)
         _u(layout_note)
+        draw_kind_note()
+        _u(kind_note)
+        draw_made()
+        _u(made_row)
         shorts_changed()
 
     layout_dd.on_select = on_layout
@@ -1049,8 +1138,14 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
         sb = S["sb"]
         if sb is None:
             return
-        for scene, cap, nar, media_dd, start_tf in scene_refs:
-            scene.display_caption, scene.narration_script = cap.value or "", nar.value or ""
+        for scene, cap, nar, media_dd, start_tf, small in scene_refs:
+            scene.narration_script = nar.value or ""
+            if small is None:
+                scene.display_caption = cap.value or ""
+            else:                                                   # 짧은 대본: 한 줄이 화면 문장 하나
+                scene.screen = [x.strip() for x in (cap.value or "").splitlines() if x.strip()]
+                scene.screen_note = (small.value or "").strip()
+                scene.display_caption = (scene.screen[0] if scene.screen else "").replace("*", "")[:30]
             scene.asset_id = media_dd.value or None
             try:
                 scene.clip_start = max(0.0, float(start_tf.value or 0.0))
@@ -1081,8 +1176,8 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
 
         def job(progress) -> str:
             progress("쇼츠 대본을 만드는 중…")
-            scenes, report = shorts_script.convert(S["sb"], S["campaign"].get("brand_kit_id"), int(seconds_dd.value), use_llm=short_ai.value,
-                                                   follow_screen=(layout_dd.value or "typo") == "typo")
+            scenes, report = shorts_script.convert_for(shorts_native(S["sb"]), S["sb"], S["campaign"].get("brand_kit_id"),
+                                                       int(seconds_dd.value), use_llm=short_ai.value)
             shorts_script.apply_to_storyboard(S["sb"], scenes)
             ai_video.reattach(S["sb"])         # 돈 들여 만든 AI 표지 영상은 새 대본의 첫 장면에 다시 붙인다
             save_storyboard(S["cid"], S["sb"])
@@ -1092,9 +1187,24 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
 
         run_job("쇼츠 대본을 만드는 중입니다", job)
 
-    def on_video(e: ft.Event) -> None:
+    def ask_video(picked: bool = False) -> None:
+        """영상 만들기 확인 창. picked: 모양을 막 고른 참 — 미리보기만 바뀌었고 [지금 만들기]를 눌러야 완성 영상이 바뀐다고 먼저 알린다."""
         apply_scenes()
-        est = estimate_voice(S["sb"])
+        est, done = estimate_voice(S["sb"]), finished_now()
+        name = shorts_preview.LAYOUT_NAMES[layout_now()] if shorts_native(S["sb"]) else ""
+        lines = []
+        if picked:
+            lines.append(f"'{name}' 모양을 골랐습니다. 지금은 미리보기만 바뀌었습니다.")
+        if done is not None:
+            lines.append("[지금 만들기]를 누르면 완성 영상이 이 모양으로 바뀝니다(예전 영상은 새 영상으로 바뀜)." if picked else "예전 완성 영상은 새 영상으로 바뀝니다.")
+        elif picked:
+            lines.append("[지금 만들기]를 누르면 이 모양으로 완성 영상을 만듭니다.")
+        if kind_note.visible:
+            lines.append(kind_note.value)
+        if voice_dd.value != "silent" and est["model"] is not None and voice_is_ready(S["cid"], S["sb"], voice_dd.value or "auto"):
+            lines.append(f"목소리는 만들어 둔 것을 그대로 써서 추가 비용이 없습니다(약 {est['seconds']:.0f}초).")
+        else:
+            lines.append(voice_note(voice_dd.value, est) + ("" if voice_dd.value == "silent" else "\n음성 합성은 사용 기록에 남고 비용이 발생할 수 있습니다."))
 
         def go(ev: ft.Event) -> None:
             page.pop_dialog()
@@ -1104,17 +1214,62 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
                 async def cb(pct: float, msg: str) -> None:
                     progress(msg)
                 result = render_video(S["cid"], S["sb"], voice_dd.value, "tri", progress=cb, photo_motion=motion_dd.value,
-                                      text_motion=text_motion_dd.value, transition=transition_dd.value, video_layout=layout_dd.value or "typo", video_speed=speed_dd.value or "auto",
+                                      text_motion=text_motion_dd.value, transition=transition_dd.value, video_layout=layout_now(), video_speed=speed_dd.value or "auto",
                                       music=music_dd.value or "", music_volume=music_vol_dd.value or "mid")
-                return f"✅ 쇼츠 영상을 만들었습니다: {result}"
+                made.append(result.partition("\n")[2])
+                return "✅ 쇼츠 영상을 만들었습니다. 왼쪽 위 [완성 영상 보기]로 확인하세요." + (f"\n{made[-1]}" if made[-1] else "")
 
-            run_job("쇼츠 영상을 만드는 중입니다 (수 분 걸릴 수 있어요)", job)
+            made: list[str] = []
+            run_job("쇼츠 영상을 만드는 중입니다 (수 분 걸릴 수 있어요)", job, after=lambda: show_finished(made[-1]))
 
         page.show_dialog(ft.AlertDialog(
-            modal=True, title=ft.Text("쇼츠 영상을 만들까요?"),
-            content=ft.Text(voice_note(voice_dd.value, est) + ("" if voice_dd.value == "silent" else "\n음성 합성은 사용 기록에 남고 비용이 발생할 수 있습니다.")),
-            actions=[ft.TextButton("취소", on_click=lambda e: page.pop_dialog()), ft.FilledButton("만들기", on_click=go)],
+            modal=True, title=ft.Text(f"'{name}' 모양으로 완성 영상을 만들까요?" if name else "쇼츠 영상을 만들까요?"),
+            content=ft.Container(ft.Text("\n\n".join(lines)), width=460),
+            actions=[ft.TextButton("나중에" if picked else "취소", on_click=lambda e: page.pop_dialog()), ft.FilledButton("지금 만들기", icon=ft.Icons.MOVIE, on_click=go)],
         ))
+
+    def show_finished(notes: str) -> None:
+        """다 만든 뒤: 완성 영상을 바로 열 수 있게 창으로 알린다(왼쪽의 목소리 없는 미리보기와 헷갈리지 않게)."""
+        done = finished_video(S["campaign"], S["sb"])
+        if done is None:
+            return
+        page.show_dialog(ft.AlertDialog(
+            title=ft.Text("쇼츠 영상을 만들었습니다"),
+            content=ft.Column([ft.Text(done["title"], size=fs(12, scale), font_family=FONT_SEMIBOLD)]
+                              + ([ft.Text(notes, size=fs(11, scale), color=BRAND_COLORS["text_muted"])] if notes else []), tight=True, spacing=8, width=420),
+            actions=[ft.TextButton("닫기", on_click=lambda e: page.pop_dialog()),
+                     ft.FilledButton("완성 영상 보기", icon=ft.Icons.PLAY_CIRCLE_OUTLINE,
+                                     on_click=lambda e: (page.pop_dialog(), open_folder(done["path"])))]))
+
+    def on_voice_sample(e: ft.Event) -> None:
+        """[목소리 미리 듣기]: 첫 장면 대본을 고른 목소리로 만들어 PC 플레이어로 연다. 비용이 들면 먼저 묻는다."""
+        apply_scenes(mark_fresh=False)
+        voice = voice_dd.value or "auto"
+        if voice == "silent":
+            say("'음성 없음'을 골랐습니다. 들어 볼 목소리를 먼저 고르세요.", ok=False)
+            return
+
+        def go(ev=None) -> None:
+            if ev is not None:
+                page.pop_dialog()
+            out: list[str] = []
+
+            def job(progress) -> str:
+                progress("첫 장면 대본을 소리로 바꾸는 중…")
+                out.append(voice_sample(S["cid"], S["sb"], voice))
+                return "✅ 목소리를 만들어 PC 플레이어로 열었습니다. 영상을 만들 때 이 음성을 다시 씁니다."
+
+            run_job("목소리를 만드는 중입니다", job, after=lambda: open_folder(out[-1]))
+
+        if sample_is_free(S["cid"], S["sb"], voice):
+            go()
+            return
+        text = sample_text(S["sb"])
+        est = estimate_voice(SimpleNamespace(shorts_scenes=[SimpleNamespace(narration_script=text)]))
+        page.show_dialog(ft.AlertDialog(
+            modal=True, title=ft.Text("목소리를 들어 볼까요?"),
+            content=ft.Text(f"“{text}”\n\n{describe_voice_estimate(est)}\n같은 목소리로 다시 듣거나 영상을 만들 때는 이 음성을 다시 써서 비용이 더 들지 않습니다.", width=420),
+            actions=[ft.TextButton("취소", on_click=lambda ev: page.pop_dialog()), ft.FilledButton("들어 보기", on_click=go)]))
 
     ai_res_dd = ft.Dropdown(label="AI 영상 화질", width=200, dense=True, value=ai_video.DEFAULT_RESOLUTION,
                             options=[ft.DropdownOption(key=k, text=v) for k, v in ai_video.RESOLUTIONS.items()])
@@ -1223,7 +1378,7 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
 
             def job(progress) -> str:
                 res = ai_video.make_cover_video(S["sb"], est["seconds"], est["resolution"], progress=progress,
-                                                user_prompt=own_prompt, look=look, layout=layout_dd.value or "typo")
+                                                user_prompt=own_prompt, look=look, layout=layout_now())
                 save_storyboard(S["cid"], S["sb"])
                 return (f"✅ 표지 장면 AI 영상({est['seconds']}초)을 만들어 1장면에 넣었습니다. 왼쪽 화면이나 [쇼츠 영상 만들기]로 확인하세요."
                         f"\n파일: {res['path']}")
@@ -1245,19 +1400,38 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
             actions=[ft.TextButton("취소", on_click=lambda e: page.pop_dialog()), ft.FilledButton("만들기", on_click=go)],
         ))
 
+    made_row = ft.Row(spacing=8, wrap=True)
+
+    def draw_made() -> None:
+        """[쇼츠 영상 만들기] 줄. 만들어 둔 영상이 지금 고른 모양·대본과 다르면 '예전 영상'이라고 적는다."""
+        done = finished_now()
+        made_row.controls = [ft.FilledButton("쇼츠 영상 만들기", icon=ft.Icons.MOVIE, on_click=lambda e: ask_video(), disabled=not ffmpeg_tools.available())]
+        if done is not None:
+            old = done["relook"] or done["changed"]
+            made_row.controls += [ft.OutlinedButton("예전 영상 보기" if old else "완성 영상 보기", icon=ft.Icons.PLAY_CIRCLE_OUTLINE, on_click=lambda e: open_folder(done["path"])),
+                                  ft.OutlinedButton("영상 폴더 열기", icon=ft.Icons.FOLDER_OPEN, on_click=lambda e: open_folder(os.path.dirname(done["path"])))]
+
     def on_shorts_compare(e: ft.Event) -> None:
-        """네 가지 쇼츠 모양을 나란히(AI·음성 없음, 비용 없음). 창이 떠 있는 동안 왼쪽 화면은 쉬게 한다."""
+        """쇼츠 모양들을 나란히(AI·음성 없음, 비용 없음). 창이 떠 있는 동안 왼쪽 화면은 쉬게 한다."""
         apply_scenes(mark_fresh=False)
         shorts_panel.stop()
 
         def choose(k: str) -> None:
             layout_dd.value = k
-            _u(layout_dd)
-            on_layout()
-            say(f"✅ 쇼츠 모양을 '{shorts_preview.LAYOUT_NAMES[k]}'(으)로 바꿨습니다.")
+            if S["sb"].shorts_layout != k:
+                on_layout()
+            done, name = finished_now(), shorts_preview.LAYOUT_NAMES[k]
+            if done is not None and not done["relook"] and not done["changed"]:
+                say(f"✅ '{name}' 모양입니다. 완성 영상도 이 모양이라 다시 만들지 않아도 됩니다.")
+            elif not S["sb"].shorts_scenes:
+                say(f"✅ '{name}' 모양을 골랐습니다. 다음 순서: [카드에서 대본 만들기] → [쇼츠 영상 만들기]")
+            else:
+                say(f"✅ '{name}' 모양을 골랐습니다. 완성 영상은 [쇼츠 영상 만들기]를 눌러야 이 모양으로 바뀝니다.")
+                if ffmpeg_tools.available():
+                    ask_video(picked=True)
 
-        open_shorts_preview(page, scale, S["sb"], S["campaign"], int(seconds_dd.value), shorts_options, layout_dd.value or "typo", choose,
-                            on_close=shorts_changed)
+        open_shorts_preview(page, scale, S["sb"], S["campaign"], int(seconds_dd.value), shorts_options, layout_now(), choose,
+                            on_close=shorts_changed, layouts=layout_choices(), recommended=recommended()[0])
 
     def section_c() -> ft.Control:
         sb = S["sb"]
@@ -1267,16 +1441,19 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
             items.append(ft.Text("⚠️ 카드가 바뀌었습니다. [카드에서 대본 만들기]로 다시 만드세요.", size=fs(11, scale), color="#8A6D3B"))
         if not ffmpeg_tools.available():
             items.append(ft.Text("⚠️ FFmpeg를 찾을 수 없어 영상을 만들 수 없습니다.", size=fs(11, scale), color="#B3261E"))
-        items.append(ft.Row([seconds_dd, voice_dd, motion_dd, text_motion_dd, transition_dd], spacing=8, wrap=True))
+        items.append(ft.Row([seconds_dd, voice_dd, ft.OutlinedButton(
+            "목소리 미리 듣기", icon=ft.Icons.VOLUME_UP_OUTLINED, on_click=on_voice_sample,
+            tooltip="첫 장면 대본을 고른 목소리로 들어 봅니다. 처음 만들 때만 음성 비용이 들고, 만들기 전에 예상 금액을 보여 줍니다."),
+            motion_dd, text_motion_dd, transition_dd], spacing=8, wrap=True))
         cur_design = design_templates.get(sb.design_id or design_templates.DEFAULT_ID)
         can_layout = design_templates.native_shorts(cur_design.layout)
         layout_dd.disabled = speed_dd.disabled = not can_layout
         items.append(ft.Row([layout_dd, speed_dd], wrap=True))
         items.append(ft.Row([ft.OutlinedButton(
-            "네 가지 모양 비교 (비용 없음)", icon=ft.Icons.PREVIEW, on_click=on_shorts_compare, disabled=not can_layout,
-            tooltip="쇼츠 모양 네 가지를 나란히 보고 고릅니다. 지금 고른 모양은 왼쪽 화면에 보입니다.")], wrap=True))
+            "쇼츠 모양 비교하고 고르기 (비용 없음)", icon=ft.Icons.PREVIEW, on_click=on_shorts_compare, disabled=not can_layout,
+            tooltip="타이포그래픽과 카드형을 나란히 보고 고릅니다. 고르면 그 모양으로 완성 영상을 만들지 이어서 묻습니다.")], wrap=True))
+        draw_layout()
         if can_layout:
-            layout_note.value = LAYOUT_NOTE[layout_dd.value or "typo"]
             layout_note.color = BRAND_COLORS["text_muted"]
         else:
             layout_note.value = (f"⚠️ 지금 카드 디자인 '{cur_design.name.split(' (')[0]}'은(는) 예전 디자인이라 쇼츠 모양·동영상 재생 속도를 고를 수 없고 "
@@ -1285,6 +1462,8 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
         items.append(layout_note)
         items.append(ft.Row([music_dd, music_vol_dd], spacing=8, wrap=True))
         items.append(ft.Row([short_ai], wrap=True))
+        draw_kind_note()
+        items.append(kind_note)
         videos = shorts_ed.relay_videos(sb)
         native = design_templates.native_shorts(design_templates.get(sb.design_id or design_templates.DEFAULT_ID).layout)
         top_btns = [ft.FilledButton("카드에서 대본 만들기", icon=ft.Icons.AUTO_AWESOME, on_click=on_script)]
@@ -1302,24 +1481,30 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
             asset_opts = [ft.DropdownOption(key="", text="(자동: 올린 동영상 → 없으면 카드 사진)")] + [
                 ft.DropdownOption(key=a.id, text=_asset_label(a)) for a in sb.assets]
             rows = []
+            short_script = shorts_script.script_kind(sb) == "short"
+            if short_script:
+                rows.append(ft.Text("화면 문장은 위에서부터 읽는 차례대로 하나씩 보입니다. 화면 문장을 고치면 내레이션도 같은 내용으로 고쳐 주세요.",
+                                    size=fs(10, scale), color=BRAND_COLORS["text_muted"]))
             for k, scene in enumerate(sb.shorts_scenes):
-                cap = ft.TextField(label=f"{k + 1}장면 · 화면 문구(30자)", value=scene.display_caption, dense=True)
+                small = None
+                if short_script:
+                    cap = ft.TextField(label=f"{k + 1}장면 · 화면 문장 (한 줄에 하나씩, *강조*)", value="\n".join(scene.screen), multiline=True, min_lines=1,
+                                       max_lines=6, dense=True)
+                    small = ft.TextField(label="화면 문장 위 작은 글 (선택)", value=scene.screen_note, dense=True)
+                    small.on_change = shorts_changed
+                else:
+                    cap = ft.TextField(label=f"{k + 1}장면 · 화면 문구(30자)", value=scene.display_caption, dense=True)
                 nar = ft.TextField(label="내레이션 (소리 내어 읽습니다)", value=scene.narration_script, multiline=True, min_lines=2, max_lines=5, dense=True)
                 picked = scene.asset_id if (scene.asset_id and sb.asset(scene.asset_id)) else ""
                 media_dd = ft.Dropdown(label="이 장면의 사진·동영상", width=300, dense=True, value=picked, options=asset_opts)
                 start_tf = ft.TextField(label="동영상 시작(초)", width=130, dense=True, value=f"{float(scene.clip_start or 0.0):g}")
                 cap.on_change = nar.on_change = start_tf.on_change = media_dd.on_select = shorts_changed
-                scene_refs.append((scene, cap, nar, media_dd, start_tf))
-                rows += [cap, nar, ft.Row([media_dd, start_tf], spacing=8, wrap=True), ft.Divider(height=6)]
+                scene_refs.append((scene, cap, nar, media_dd, start_tf, small))
+                rows += [cap, *([small] if small else []), nar, ft.Row([media_dd, start_tf], spacing=8, wrap=True), ft.Divider(height=6)]
             items += collapsible(f"대본 {len(sb.shorts_scenes)}장면 보기·고치기 (장면별 사진·동영상)", ft.Column(rows, spacing=6), button=True)
             items.append(ft.Text("🔊 " + describe_voice_estimate(estimate_voice(sb)), size=fs(11, scale)))
-            current = (repo.get_campaign(S["cid"]) or {}).get("shorts_video_path")
-            btns = [ft.FilledButton("쇼츠 영상 만들기", icon=ft.Icons.MOVIE, on_click=on_video, disabled=not ffmpeg_tools.available())]
-            if current and os.path.exists(current):
-                btns.append(ft.OutlinedButton("영상 폴더 열기", icon=ft.Icons.FOLDER_OPEN, on_click=lambda e: open_folder(os.path.dirname(current))))
-            items.append(ft.Row(btns, spacing=8, wrap=True))
-            if current and os.path.exists(current):
-                items.append(ft.Text(f"만들어 둔 영상: {current}", size=fs(10, scale), color=BRAND_COLORS["text_muted"], selectable=True))
+            draw_made()
+            items.append(made_row)
         return _section("쇼츠 영상", "③", *items)
 
     # ------------------------------------------------------------------ 그리기
@@ -1382,6 +1567,9 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
             palette_dd.value = pal_did
             aspect_dd.value = sb.aspect if sb.aspect in CARD_ASPECTS else "4:5"
             logo_dd.value = sb.brand_elements.logo if sb.brand_elements.logo in ("all", "cover_cta", "none") else "all"
+            # 예전 글(표지 모양을 정하지 않은 글)은 지금 모양인 '사진 가득'으로 보여 준다
+            cover_dd.value = sb.brand_elements.cover_choice if sb.brand_elements.cover_style in photo_layout.COVER_STYLES else "full"
+            fit_dd.value = sb.brand_elements.photo_fit if sb.brand_elements.photo_fit in photo_layout.PHOTO_FITS else "auto"
         if S["sb"] is None:
             S["tab"] = "plan"
         sync_type()

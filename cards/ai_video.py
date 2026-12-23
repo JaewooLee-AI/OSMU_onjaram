@@ -47,6 +47,7 @@ COVER_SPACES = {
     "full": "Vertical 9:16 frame. Keep the upper third calm and uncluttered so a title can sit there; "
             "place the main subject in the middle of the frame.",
 }
+COVER_SPACES["graphic"] = COVER_SPACES["typo"]       # 타이포그래픽 첫 장면도 글자가 아래쪽에 온다
 COVER_SPACE = "Vertical 9:16 frame. Place the main subject in the center of the frame."       # 글자가 영상 밖에 있는 모양(band·card)
 GenerateFn = Callable[[str, str, int, str], bytes]      # (모델 ID, 프롬프트, 초, 해상도) → MP4 바이트
 

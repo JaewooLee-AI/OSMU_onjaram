@@ -221,3 +221,25 @@ def test_held_frames_give_the_same_video(tmp_path, monkeypatch):
     md5 = [subprocess.run([ffmpeg_tools.ffmpeg(), "-v", "error", "-i", str(tmp_path / f"{n}.mp4"), "-f", "md5", "-"], capture_output=True).stdout
            for n in "ab"]
     assert md5[0] and md5[0] == md5[1]
+
+
+# --- 표시 오류 막기(2026-12-23) -------------------------------------------------------------------
+def test_title_keeps_particles_and_marks_attached_to_the_emphasis():
+    """'*마음의 신호*가'가 '마음의 신호 가'로 띄어지지 않고, 형광펜은 강조어까지만."""
+    t = shorts_typo.Title("요즘 *마음의 신호*가 있나요?", 2000, 80, 40, 1, "#E07A5F")
+    font = t.font
+    assert len(t.words) == 4 and len(t.marks) == 1                       # 요즘 / 마음의 / 신호가 / 있나요?
+    x0, x1, _ = t.marks[0]
+    assert x1 < t.words[3][1] - font.getlength(" ")                      # '가'에는 형광펜이 없다
+    assert abs((x1 - t.words[2][1]) - font.getlength("신호")) < 2
+    assert len(shorts_typo.Title("몸이 *무겁다면*?", 2000, 80, 40, 1, "#E07A5F").words) == 2
+    assert len(shorts_typo.Title("*하나* *둘*", 2000, 80, 40, 1, "#E07A5F").words) == 2
+
+
+def test_broken_sentences_become_one_bullet():
+    j = shorts_typo.join_broken_lines
+    assert j("몸은 멈추었지만 마음속 에너지가\n비어 있을 때 찾아와요.") == ["몸은 멈추었지만 마음속 에너지가 비어 있을 때 찾아와요."]
+    assert j("네이버 예약으로 간편 접수\n전화 문의\n기관 출장교육은 협의 진행") == ["네이버 예약으로 간편 접수", "전화 문의", "기관 출장교육은 협의 진행"]
+    assert j("- 숨을 고르고\n- 물 한 잔 마시기") == ["숨을 고르고", "물 한 잔 마시기"]      # 글머리표는 따로
+    assert j("장소: 창원으로\n시간은 저녁") == ["장소: 창원으로", "시간은 저녁"]
+    assert j("첫 문장이에요.\\n*둘째* 문장이에요.") == ["첫 문장이에요.", "둘째 문장이에요."]

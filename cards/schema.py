@@ -20,6 +20,7 @@ class MediaAsset(BaseModel):
     keyframes: List[str] = Field(default_factory=list, description="AI 분석·미리보기용 대표 프레임 JPG 경로 (이미지는 축소본 1장)")
     keyframe_times: List[float] = Field(default_factory=list, description="동영상 대표 프레임의 시각(초)")
     description: str = Field(default="", description="AI가 분석한 에셋 내용 요약")
+    ai_made: bool = Field(default=False, description="글에 올라간 사진(source=user)이지만 AI로 만든 그림(블로그 사진 자리 채우기) — 보관함 기록에서 읽음")
 
     @property
     def preview_path(self) -> str:
@@ -39,6 +40,9 @@ class BrandElements(BaseModel):
     qr_url: str = Field(default="", description="QR로 만들 주소 (콘텐츠마다 입력)")
     qr_image: str = Field(default="", description="직접 올린 QR 이미지 경로 (qr_url보다 우선)")
     series_label: str = Field(default="", description="표지 위쪽 시리즈 이름(블로그 카테고리와 맞춤). 비우면 디자인 기본값")
+    cover_choice: str = Field(default="auto", description="표지 모양 고르기: auto(최근 글과 겹치지 않게) | full | split | type | quote")
+    cover_style: str = Field(default="", description="실제로 쓰는 표지 모양(auto면 기획할 때 정해 둠). 비우면 full — 예전 글은 그대로")
+    photo_fit: str = Field(default="auto", description="글 카드 사진: auto(AI 그림은 화면 끝까지, 내 사진은 전체 보이게) | fill | whole")
 
 
 class CardSlide(BaseModel):
@@ -75,6 +79,8 @@ class ShortsScene(BaseModel):
     clip_start: float = Field(default=0.0, description="동영상 에셋을 쓸 경우 사용 시작 시각(초)")
     emphasis_words: List[str] = Field(default_factory=list, description="키네틱 타이포에서 크게 강조할 display_caption 속 단어 (1~2개)")
     source_cards: List[int] = Field(default_factory=list, description="이 장면을 만든 확정 카드 번호 (1부터)")
+    screen: List[str] = Field(default_factory=list, description="짧은 쇼츠 대본의 화면 문장(*강조* 표시, 읽는 차례대로 하나씩). 비어 있으면 예전의 긴 대본")
+    screen_note: str = Field(default="", description="짧은 쇼츠에서 화면 문장 위에 작게 보일 한 줄(목록의 제목 등)")
 
 class UserRequestPayload(BaseModel):
     """사용자 입력 요청 페이로드"""
@@ -130,6 +136,8 @@ class EditableStoryboard(BaseModel):
     shorts_images_ready: bool = Field(default=False, description="쇼츠 만들기 단계에서 AI 이미지 보충을 거쳤는지")
     render_hashes: List[str] = Field(default_factory=list, description="마지막으로 그린 카드별 내용 지문 — 그린 뒤 바뀐 카드를 알아보는 데 쓴다")
     shorts_source_hash: str = Field(default="", description="쇼츠 대본을 만든 시점의 카드 지문 (카드가 바뀌면 다시 변환 필요)")
+    shorts_layout: str = Field(default="", description="고른 쇼츠 모양(graphic | typo | band | full | card). 비우면 글에 맞는 추천 모양")
+    shorts_look: int = Field(default=-1, description="타이포그래픽 쇼츠의 배치·색 순서 번호(최근 글과 겹치지 않게 고름). -1이면 표지 제목으로 정함")
     assets: List[MediaAsset] = Field(default_factory=list, description="이 스토리보드가 참조하는 에셋 (첨부 + AI 생성)")
 
     def asset(self, asset_id: Optional[str]) -> Optional[MediaAsset]:

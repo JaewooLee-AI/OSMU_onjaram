@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, List, Optional, Tuple
 
 from PIL import Image, ImageDraw, ImageOps
@@ -98,10 +98,34 @@ def split_item(text: str) -> Tuple[str, str]:
     return (m.group(1).strip(), m.group(2).strip()) if m else (t, "")
 
 
+_BULLET_RE = re.compile(r"^\s*(?:[-•·✓]|\*\s|\d+[.)])\s*")
+# 문장이 다음 줄로 이어지는 줄 끝(조사·연결 어미). 같은 글자로 끝나는 흔한 명사는 뺀다.
+_CONTINUES_RE = re.compile(r"[은는이가을를의에도로과와며고서면라니게만어아여해던한할된인]$")
+_NOUN_END_RE = re.compile(r"(?:문의|회의|강의|주의|동의|휴가|참가|평가|효과|결과|안내서|신청서|광고|올해|온도|태도|속도|나이|차이|개인|본인|무한|제한)$")
+
+
+def join_broken_lines(body: str) -> List[str]:
+    """카드용으로 줄을 나눈 본문을 글머리표 단위로: 문장 중간에서 끊긴 줄은 다음 줄과 잇는다.
+    글머리표·번호가 붙은 줄, '라벨: 값' 줄, 명사로 끝난 줄은 그대로 따로 둔다."""
+    out: List[str] = []
+    joinable = False
+    for raw in (body or "").replace("\\n", "\n").split("\n"):
+        marked = bool(_BULLET_RE.match(raw))
+        line = clean(_BULLET_RE.sub("", raw))
+        if not line:
+            joinable = False
+            continue
+        if joinable and not marked:
+            out[-1] = f"{out[-1]} {line}"
+        else:
+            out.append(line)
+        joinable = bool(_CONTINUES_RE.search(line)) and not _NOUN_END_RE.search(line) and not re.search(r"[:：]", line)
+    return out
+
+
 def body_lines(slide, limit: int = 5) -> List[str]:
-    from cards import shorts_ed
     title = clean(slide.lead_headline)
-    return [x for x in shorts_ed.card_body_lines(slide, limit + 1) if clean(x) != title][:limit]
+    return [x for x in join_broken_lines(slide.body_content) if x != title][:limit]
 
 
 def content_of(slide, kicker: str = "", phone: str = "", address: str = "") -> Content:
@@ -131,6 +155,36 @@ def content_of(slide, kicker: str = "", phone: str = "", address: str = "") -> C
     return c
 
 
+def short_content(content: Content, scene) -> Content:
+    """짧은 대본(scene.screen)에 맞춘 화면 내용: 읽는 말이 먼저 보이고, 카드의 나머지(항목 설명·요약·본문)는 그 장면 동안 읽을 수 있을 만큼만."""
+    screen = [p.strip() for p in (getattr(scene, "screen", None) or []) if clean(p)]
+    if not screen or content.kind in ("stat", "cta") or content.marker == "label":
+        return content
+    room = len(scene.narration_script or "") / 7.0 + PAD_MAX + (0.0 if content.kind == "list" else 1.2)      # 초당 약 7자로 읽는다. 글 장면의 제목은 귀로도 듣는다
+    fits = lambda c: read_seconds(c) <= room  # noqa: E731
+    if content.kind == "list":
+        tips = dict(content.items)
+        items = [split_item(p) if split_item(p)[1] else (p.replace("*", ""), "") for p in screen]
+        out = replace(content, title=(getattr(scene, "screen_note", "") or content.title), items=items, sub="", lines=[])
+        if len(content.items) == len(items):                                 # 설명은 모두 읽을 수 있을 때만(항목마다 들쭉날쭉하지 않게)
+            full = replace(out, items=[(a, b or tip) for (a, b), tip in zip(items, tips.values())])
+            out = full if fits(full) else out
+        if content.sub and fits(replace(out, sub=content.sub)):
+            out = replace(out, sub=content.sub)
+        return out
+    out = replace(content, title=screen[0], sub="", lines=[clean(x) for x in screen[1:]])
+    said = {re.sub(r"\W", "", clean(x)) for x in screen}
+    if content.sub and re.sub(r"\W", "", content.sub) not in said and fits(replace(out, sub=content.sub)):
+        out = replace(out, sub=content.sub)
+    if len(screen) == 1:
+        for x in content.lines:
+            if re.sub(r"\W", "", clean(x)) not in said and fits(replace(out, lines=out.lines + [x])):
+                out = replace(out, lines=out.lines + [x])
+            else:
+                break
+    return out
+
+
 def read_seconds(content: Content, animated: bool = True) -> float:
     """화면 글자를 다 읽는 데 필요한 장면 최소 길이(초). 음성이 이보다 짧으면 장면을 늘린다."""
     sec = (1.4 if animated else 0.6) + content.chars() / READ_CPS
@@ -155,31 +209,51 @@ class Title:
     """큰 제목: 낱말 차례로 떠오르기 + 강조어(*…*) 뒤 형광펜이 왼쪽에서 칠해짐. 폭·줄 수에 맞춰 글자 크기를 줄인다."""
 
     def __init__(self, text: str, width: int, start: int, minimum: int, max_lines: int, marker: str, shadow: bool = False):
-        toks, em = [], False
-        for seg in (text or "").split("*"):
-            for wd in seg.split():
-                toks.append((wd, em))
-            em = not em
+        # 낱말 = [(글자, 강조)] 조각들 — '*신호*가'처럼 강조어에 붙은 조사·물음표는 같은 낱말이라 띄우지 않는다
+        toks: List[List[Tuple[str, bool]]] = []
+        em, glued = False, False
+        for n, seg in enumerate((text or "").split("*")):
+            em = n % 2 == 1
+            for part in re.split(r"(\s+)", seg):
+                if not part:
+                    continue
+                if part.isspace():
+                    glued = False
+                elif glued:
+                    toks[-1].append((part, em))
+                else:
+                    toks.append([(part, em)])
+                    glued = True
         if not toks:
-            toks = [(" ", False)]
+            toks = [[(" ", False)]]
         plain = clean(text) or "가"
         size = start
         while True:
             font = display_font(size, plain)
             sp = font.getlength(" ")
-            lines, cur, cw = [], [], 0.0
-            for wd, e in toks:
-                ww = font.getlength(wd)
-                if cur and cw + sp + ww > width:
-                    lines.append(cur)
-                    cur, cw = [], 0.0
-                cw += ww + (sp if cur else 0)
-                cur.append((wd, e, ww))
-            lines.append(cur)
-            widest = max(sum(w for _, _, w in ln) + sp * (len(ln) - 1) for ln in lines)
+            sized = [(parts, font.getlength("".join(p for p, _ in parts))) for parts in toks]
+
+            def wrap(limit: float) -> list:
+                rows, cur, cw = [], [], 0.0
+                for parts, ww in sized:
+                    if cur and cw + sp + ww > limit:
+                        rows.append(cur)
+                        cur, cw = [], 0.0
+                    cw += ww + (sp if cur else 0)
+                    cur.append((parts, ww))
+                return rows + [cur]
+            lines = wrap(width)
+            widest = max(sum(w for _, w in ln) + sp * (len(ln) - 1) for ln in lines)
             if (len(lines) <= max_lines and widest <= width) or size <= minimum:
                 break
             size -= 4
+        if 1 < len(lines) <= max_lines:                  # 줄 수는 그대로 두고 줄 길이를 고르게(마지막 줄에 낱말 하나만 남지 않게)
+            narrow = max(ww for _, ww in sized)
+            for limit in range(int(width), int(narrow), -12):
+                tighter = wrap(limit)
+                if len(tighter) != len(lines):
+                    break
+                lines = tighter
         self.size, self.font = size, font
         asc, desc = font.getmetrics()
         self.asc, self.lh = asc, int((asc + desc) * 1.2)
@@ -187,13 +261,18 @@ class Title:
         self.marks: List[Tuple[float, float, int]] = []
         for li, ln in enumerate(lines[:max_lines]):
             x, y, span = 0.0, li * self.lh, None
-            for wd, e, ww in ln:
-                self.words.append((_shadowed(wd, font, "#FFFFFF", shadow), int(x), y))
-                if e:
-                    span = [x, x + ww] if span is None else [span[0], x + ww]
-                elif span:
-                    self.marks.append((span[0], span[1], y))
-                    span = None
+            for parts, ww in ln:
+                word = "".join(p for p, _ in parts)
+                self.words.append((_shadowed(word, font, "#FFFFFF", shadow), int(x), y))
+                done = ""
+                for p, e in parts:
+                    a, b = x + font.getlength(done), x + font.getlength(done + p)
+                    done += p
+                    if e:
+                        span = [a, b] if span is None else [span[0], b]
+                    elif span:
+                        self.marks.append((span[0], span[1], y))
+                        span = None
                 x += ww + sp
             if span:
                 self.marks.append((span[0], span[1], y))
@@ -361,7 +440,7 @@ def build_panel(c: Content, pal: dict, width: int, scale: float, framed: bool, t
         add(box, ip, int(30 * s))
     def takeaway(size):
         tf = display_font(int(size * s), c.sub)
-        tk = text_block(c.sub, tf, "#FFFFFF", inner - 40, 2, 1.25)
+        tk = text_block(c.sub, tf, "#FFFFFF", inner - 40, 3, 1.25)
         bar = Image.new("RGBA", (inner, tk.height), (0, 0, 0, 0))
         ImageDraw.Draw(bar).rounded_rectangle([0, 4, 9, min(tk.height - 4, int(size * 1.15 * s))], radius=4, fill=rgb(pal["accent"]) + (255,))
         bar.alpha_composite(tk, (36, 0))
@@ -380,7 +459,7 @@ def build_panel(c: Content, pal: dict, width: int, scale: float, framed: bool, t
     if c.kind != "list":
         bf = korean_font(int(46 * s), "medium")
         for ln in lines:
-            txt = text_block(ln, bf, mix(pal["line"], "#FFFFFF", 0.7), inner - 40, 3)
+            txt = text_block(ln, bf, mix(pal["line"], "#FFFFFF", 0.7), inner - 40, 5)
             row = Image.new("RGBA", (inner, txt.height), (0, 0, 0, 0))
             dot = int(10 * s)
             ImageDraw.Draw(row).ellipse([4, int(26 * s) - dot // 2, 4 + dot, int(26 * s) + dot // 2], fill=rgb(pal["soft"]) + (255,))

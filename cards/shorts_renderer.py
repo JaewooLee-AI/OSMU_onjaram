@@ -4,6 +4,7 @@ import re
 import shutil
 import asyncio
 import subprocess
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Tuple
@@ -11,7 +12,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 from cards.schema import ShortsScene, EditableStoryboard, MediaAsset
 from cards.fonts import korean_font, display_font, wrap_text_px, text_height
 from cards import brand as bk
-from cards import ffmpeg_tools, shorts_ed, shorts_script, shorts_typo
+from cards import ffmpeg_tools, photo_layout, shorts_ed, shorts_script, shorts_graphic, shorts_typo
 from cards import tokens as T
 from cards.card_renderer import _rgb
 SCENE_GAP = 0.3  # 씬 사이 호흡(초)
@@ -32,7 +33,7 @@ class ShortsOptions:
     video_mode: str = "image"           # image(사진 움직이기) | link(다음 장면 사진까지 이어서)
     video_overrides: Optional[Dict[int, MediaAsset]] = None  # {장면 인덱스: AI 동영상} — 해당 장면 배경만 교체
     video_speed: str = "auto"           # 동영상 재생 속도: auto(올린 영상이 쇼츠보다 짧으면 천천히, 최대 0.5배 — 그래도 모자라면 반복) | 0.5 | 0.75 | 1 | 1.5 | 2
-    video_layout: str = "typo"          # (에디토리얼·리포트) typo(글자 중심: 카드 내용을 화면에 담고 장면 시작에만 글자가 움직임, 자막을 음성에 맞추지 않음 — shorts_typo) | band(위 띠 제목 + 가운데 영상 창 + 아래 띠 자막·내용 — 영상 전체가 보이고 양옆은 흐린 배경) | full(영상 전체 화면, 위에 글자) | card(예전 카드 모양: 사진 칸)
+    video_layout: str = "typo"          # (에디토리얼·리포트) graphic(타이포그래픽: 글자가 화면을 채우고 목소리의 쉬는 곳에서 바뀜 — shorts_graphic) | typo(카드형: 카드 내용을 화면에 담고 장면 시작에만 글자가 움직임, 자막을 음성에 맞추지 않음 — shorts_typo) | band(위 띠 제목 + 가운데 영상 창 + 아래 띠 자막·내용 — 영상 전체가 보이고 양옆은 흐린 배경) | full(영상 전체 화면, 위에 글자) | card(예전 카드 모양: 사진 칸)
     music: str = ""                     # 배경 음악 id(cards.bgm: 'app:파일'·'user:파일') — 비우면 음악 없음
     music_volume: str = "mid"           # low | mid | high — 말할 때는 자동으로 더 줄어듦
     media_overrides: Optional[Dict[int, Any]] = None  # (에디토리얼) {장면 인덱스: shorts_ed.SceneMedia} — 사진 칸에 이미지 두 장·영상 클립 등을 직접 지정
@@ -157,15 +158,20 @@ class ShortsRendererService:
         try:
             design = design_templates.get(storyboard.design_id)
             typo = design_templates.native_shorts(design.layout) and self.options.video_layout == shorts_typo.LAYOUT
+            short = design_templates.native_shorts(design.layout) and self.options.video_layout == shorts_graphic.LAYOUT
             min_durs, max_pad = None, None
             if typo:
                 # 글자 중심 모양: 화면 글자를 다 읽을 시간이 음성보다 길면 그 장면을 늘린다(음성 뒤에 쉼을 둠)
                 min_durs = []
                 for sc in scenes:
                     sl = self._slide_of(storyboard, sc)
-                    min_durs.append(shorts_typo.read_seconds(self._typo_content(storyboard, sl), self.options.text_motion != "none")
+                    min_durs.append(shorts_typo.read_seconds(self._typo_content(storyboard, sl, sc), self.options.text_motion != "none")
                                     if shorts_ed.uses_full(sl.slide_type) else 0.0)
                 max_pad = shorts_typo.PAD_MAX
+            if short:
+                min_durs = [shorts_graphic.min_seconds(self._slide_of(storyboard, sc).slide_type, shorts_graphic.phrases_of(sc), n == 0)
+                            for n, sc in enumerate(scenes)]
+                max_pad = shorts_graphic.PAD_MAX
             await progress(0.1, "씬별 한국어 내레이션 음성 합성 중...")
             timeline, total = await self._synthesize_scenes(scenes, work_dir, audio_path, storyboard.tone_and_manner or "", min_durs,
                                                             max_pad=max_pad, end_hold=END_HOLD)
@@ -194,7 +200,7 @@ class ShortsRendererService:
                 frames.FOLLOW_ASPECT = False
             motion = self.options.photo_motion
             text_motion = self.options.text_motion != "none"
-            use_trans = self.options.transition != "none" and len(timeline) > 1 and not typo     # 글자 중심 모양은 글자가 빠지는 움직임이 전환을 대신한다
+            use_trans = self.options.transition != "none" and len(timeline) > 1 and not (typo or short)     # 글자 중심 모양은 글자가 빠지는 움직임이 전환을 대신한다
             fps = self.FPS
             half = max(1, round(self.TRANSITION_SEC * fps / 2)) if use_trans else 0
             _, (m0, m1), _ = frames._tri_zones(design.ratio if design.layout == "tri" else [2, 5, 3])
@@ -204,7 +210,7 @@ class ShortsRendererService:
             animated = motion != "none" or text_motion or use_trans or ed_native
             shown_cards: set = set()
             auto_media: Dict[int, Any] = {}
-            if ed_native and self.options.video_layout in ("band", "full", shorts_typo.LAYOUT):
+            if ed_native and self.options.video_layout in ("band", "full", shorts_typo.LAYOUT, shorts_graphic.LAYOUT):
                 # 올린 동영상은 카드의 사진보다 먼저 쓴다: 직접 영상을 고른 장면만 빼고 모든 장면에 순서대로 이어 재생한다
                 ov = self.options.media_overrides or {}
                 explicit = {k: ((k in ov and ov[k].usable()) or bool(getattr(sc["scene"], "asset_id", None)
@@ -232,9 +238,11 @@ class ShortsRendererService:
             listing, last, moved = [], None, 0
             seg_frames: List[Tuple[str, int]] = []
             n_scenes = len(timeline)
+            planner, before = shorts_graphic.Planner(self._look(storyboard)), None
             for n, item in enumerate(timeline):
                 scene = item["scene"]
                 source = (scene.source_cards or [1])[0]
+                prior, before = before, None           # 바로 앞 타이포그래픽 장면(없거나 다른 모양이면 None)
                 idx = max(0, min(source, len(storyboard.card_slides)) - 1)
                 media = shorts_ed.media_for(storyboard, scene, storyboard.card_slides[idx], self.options.media_overrides, n) if ed_native else None
                 asset_override = None
@@ -251,8 +259,26 @@ class ShortsRendererService:
                 slide_n = storyboard.card_slides[idx]
                 if n in auto_media:
                     media = auto_media[n]
-                elif media is not None and media.kind == "video" and self.options.video_layout in ("band", "full", shorts_typo.LAYOUT):
+                elif media is not None and media.kind == "video" and self.options.video_layout in ("band", "full", shorts_typo.LAYOUT, shorts_graphic.LAYOUT):
                     media.speed = shorts_ed.resolve_speed(self.options.video_speed, storyboard, total)        # 직접 고른 영상에도 같은 속도
+                if short and shorts_ed.uses_full(slide_n.slide_type):
+                    # 타이포그래픽: 화면 문장을 하나씩, 목소리의 쉬는 곳에서 바꾼다
+                    dur = item["end"] - item["start"]
+                    n_frames = max(2, int(round(dur * fps)))
+                    seg = os.path.join(work_dir, f"seg_{n:02d}.mp4")
+                    m_use = media if (media is not None and media.usable()) else None
+                    spec = self._graphic_spec(storyboard, scene, slide_n, planner, m_use, n == 0, item["speech"],
+                                            await asyncio.to_thread(shorts_ed.detect_pauses, item.get("audio") or ""))
+                    kw = dict(animated=text_motion, moving=motion != "none", fps=fps, stop=self.stop,
+                              progress=(item["start"] / max(0.1, total), item["end"] / max(0.1, total)), before=prior)
+                    before = (spec, m_use, dur)
+                    await run_segment(self._graphic_segment(seg, spec, shorts_graphic.palette(design), m_use, n_frames, n, work_dir, kw))
+                    shown_cards.add(idx)
+                    moved += 1
+                    seg_frames.append((seg, n_frames))
+                    listing.append((seg, dur))
+                    last = seg
+                    continue
                 if typo and shorts_ed.uses_full(slide_n.slide_type):
                     # 글자 중심 장면: 카드 내용을 화면에 담고(미디어가 없어도 됨) 프레임을 한 장씩 그린다
                     dur = item["end"] - item["start"]
@@ -265,7 +291,7 @@ class ShortsRendererService:
                     else:
                         kind = motion if motion in ("zoom_in", "zoom_out") else "none"
                     m_use = media if (media is not None and media.usable()) else None
-                    content = self._typo_content(storyboard, slide_n)
+                    content = self._typo_content(storyboard, slide_n, scene)
                     kw = dict(series=(getattr(storyboard.brand_elements, "series_label", "") or "").strip(),
                               page=f"{n + 1:02d} / {n_scenes:02d}", last=(n == n_scenes - 1), animated=self.options.text_motion != "none",
                               progress=(item["start"] / max(0.1, total), item["end"] / max(0.1, total)), motion=kind,
@@ -440,6 +466,43 @@ class ShortsRendererService:
             fallback = shorts_ed.SceneMedia("image", [still]) if still else None
             await asyncio.to_thread(shorts_typo.render_segment, seg, content, pal, fallback, n_frames, **kw)
             self.last_warnings.append(f"{n + 1}번째 장면의 동영상을 읽지 못해 " + ("그 영상의 한 장면(정지 사진)으로" if still else "글자만으로") + " 만들었습니다.")
+
+    def _graphic_spec(self, storyboard, scene, slide, planner: "shorts_graphic.Planner", media, first: bool, speech: float,
+                    pauses: Optional[List[float]] = None) -> "shorts_graphic.Spec":
+        """타이포그래픽 장면 하나의 화면 값. 로고는 카드의 [회사 로고] 설정을 따른다(all: 모든 장면, cover_cta: 첫 장면·상담 안내)."""
+        phrases = shorts_graphic.phrases_of(scene)
+        asset = next((a for a in storyboard.assets if a.path == media.paths[0]), None) if media is not None and media.kind == "image" else None
+        crop = photo_layout.fills(storyboard, asset)
+        shots = planner.next(slide.slide_type, phrases, media, shorts_typo.media_size(media), crop)
+        cta = shots[0].kind == "cta"
+        every = getattr(storyboard.brand_elements, "logo", "all") == "all"
+        return shorts_graphic.Spec(
+            slide_type=slide.slide_type, phrases=phrases, shots=shots, note=getattr(scene, "screen_note", "") or "",
+            starts=shorts_graphic.phrase_times(scene.narration_script, phrases, speech, pauses),
+            series=(getattr(storyboard.brand_elements, "series_label", "") or "").strip(),
+            logo=self._logo() if (first or cta or every) else "",
+            phone=self._cta_contact(storyboard, slide)[0] if cta else "", caution=shorts_graphic.caution_of(slide) if cta else "",
+            stat=slide.stat_value or "",
+            brand=re.sub(r"주식회사|\(주\)|㈜|\s", "", getattr(self.kit, "brand_name", "") or "")[:8] if cta else "")
+
+    async def _graphic_segment(self, seg: str, spec, pal: dict, m_use, n_frames: int, n: int, work_dir: str, kw: dict) -> None:
+        """타이포그래픽 장면 하나. 미디어를 못 읽으면 영상의 한 장면(정지 사진) → 글자만 순으로 대신 만들고 경고."""
+        try:
+            await asyncio.to_thread(shorts_graphic.render_segment, seg, spec, pal, m_use, n_frames, **kw)
+        except Exception as ex:  # noqa: BLE001
+            if m_use is None:
+                raise
+            logging.getLogger(__name__).warning(f"타이포그래픽 장면 실패: {ex}")
+            still = None
+            if m_use.kind == "video":
+                raw = await asyncio.to_thread(ffmpeg_tools.extract_frame, m_use.paths[0], m_use.clip_start)
+                if raw:
+                    still = os.path.join(work_dir, f"sstill_{n:02d}.png")
+                    with open(still, "wb") as f:
+                        f.write(raw)
+            await asyncio.to_thread(shorts_graphic.render_segment, seg, spec if still else spec.without_media(), pal,
+                                    shorts_ed.SceneMedia("image", [still]) if still else None, n_frames, **kw)
+            self.last_warnings.append(f"{n + 1}번째 장면의 사진·동영상을 읽지 못해 " + ("그 영상의 한 장면(정지 사진)으로" if still else "글자만으로") + " 만들었습니다.")
 
     # 확대·축소와 좌우상하 이동을 섞은 "다이나믹" 동작. (시작 확대, 끝 확대, 시작 x, 끝 x, 시작 y, 끝 y) — x·y는 0~1(가장자리~가장자리)
     DYNAMIC_MOTIONS = [
@@ -681,7 +744,7 @@ class ShortsRendererService:
 
     def preview_stills(self, storyboard: EditableStoryboard, out_dir: str, options: Optional[ShortsOptions] = None) -> List[Tuple[str, str]]:
         """음성·영상을 만들지 않고 장면마다 '글자가 다 나온' 화면 한 장을 그린다(스튜디오 ③ 장면 미리보기, 비용 없음).
-        글자 중심 모양 기준. 비교표 장면은 카드 모양이라 그 카드 그림으로 대신한다. 반환: [(PNG 경로, 이름)]."""
+        타이포그래픽 또는 카드형(options.video_layout). 비교표 장면은 카드 모양이라 그 카드 그림으로 대신한다. 반환: [(PNG 경로, 이름)]."""
         from cards import design_templates
         from cards.card_renderer import CardNewsRendererService
 
@@ -708,6 +771,7 @@ class ShortsRendererService:
                     for k, sc in enumerate(scenes)}
         auto = shorts_ed.auto_video_media(storyboard, durs, explicit, 1.0)
         out: List[Tuple[str, str]] = []
+        short, planner = self.options.video_layout == shorts_graphic.LAYOUT, shorts_graphic.Planner(self._look(storyboard))
         for n, sc in enumerate(scenes):
             slide = self._slide_of(storyboard, sc)
             png = os.path.join(out_dir, f"scene_{n + 1:02d}.png")
@@ -723,7 +787,12 @@ class ShortsRendererService:
             media = auto.get(n) or shorts_ed.media_for(storyboard, sc, slide, ov, n)
             if media is not None and not media.usable():
                 media = None
-            shorts_typo.still_png(png, self._typo_content(storyboard, slide), pal, media, series=series,
+            if short:
+                spec = self._graphic_spec(storyboard, sc, slide, planner, media, n == 0, durs[n])
+                shorts_graphic.still_png(png, spec, shorts_graphic.palette(design), media, durs[n])
+                out.append((png, label))
+                continue
+            shorts_typo.still_png(png, self._typo_content(storyboard, slide, sc), pal, media, series=series,
                                   page=f"{n + 1:02d} / {n_scenes:02d}", logo=self._logo() if n == 0 else "")
             out.append((png, label))
         return out
@@ -946,14 +1015,20 @@ class ShortsRendererService:
             kit = None
         return (m.group(0) if m else (getattr(kit, "phone", "") or "")), (getattr(kit, "address", "") or "")
 
-    def _typo_content(self, storyboard, slide) -> "shorts_typo.Content":
+    @staticmethod
+    def _look(storyboard) -> int:
+        """타이포그래픽의 배치·색 순서 번호. 정해 두지 않은 글(예전 글)은 표지 제목으로 정해 늘 같은 화면이 나오게 한다."""
+        look = getattr(storyboard, "shorts_look", -1)
+        return look if look >= 0 else zlib.crc32((storyboard.card_slides[0].lead_headline if storyboard.card_slides else "").encode()) % shorts_graphic.LOOKS
+
+    def _typo_content(self, storyboard, slide, scene=None) -> "shorts_typo.Content":
         phone = address = ""
         if slide.slide_type == "call_to_action":
             phone, address = self._cta_contact(storyboard, slide)
         content = shorts_typo.content_of(slide, T.KICKERS.get(slide.slide_type, ""), phone, address)
         if slide.slide_type == "call_to_action":
             content.logo = self._logo()
-        return content
+        return shorts_typo.short_content(content, scene) if scene is not None else content
 
     ED_SAFE_TOP = T.SPACE["shorts_safe_top"]      # 에디토리얼 9:16: 위쪽 UI(채널명·검색) 가림 영역
     ED_SAFE_BOTTOM = T.SPACE["shorts_safe_bottom"]   # 아래쪽 UI(설명·버튼) 가림 영역

@@ -53,7 +53,10 @@ GenerateFn = Callable[[str, str, str], Tuple[bytes, str, Dict[str, Any]]]  # (�
 def photo_slot_indexes(sb: EditableStoryboard) -> List[int]:
     """디자인이 사진을 쓰는 카드 번호(0부터)."""
     design = design_templates.get(sb.design_id)
-    return [i for i, s in enumerate(sb.card_slides) if s.slide_type in PHOTO_TYPES and design.uses_photo(s.slide_type)]
+    from cards.photo_layout import cover_hides_photo
+    hidden = cover_hides_photo(sb)       # '큰 글자만' 표지에는 사진이 안 보이므로 배치·AI 생성을 하지 않는다
+    return [i for i, s in enumerate(sb.card_slides) if s.slide_type in PHOTO_TYPES and design.uses_photo(s.slide_type)
+            and not (hidden and s.slide_type == "cover")]
 
 
 def slot_aspect(sb: EditableStoryboard) -> str:

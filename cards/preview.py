@@ -23,7 +23,7 @@ from cards.schema import CardSlide, EditableStoryboard, MediaAsset
 from core import repo
 
 PREVIEW_DIR = os.path.join(DATA_DIR, "previews")
-_VERSION = "v5"   # 샘플 문구나 그리는 방식을 바꾸면 올려서 캐시를 버린다
+_VERSION = "v6"   # 샘플 문구나 그리는 방식을 바꾸면 올려서 캐시를 버린다
 
 # 원형별 샘플(제목·본문·마무리 한 줄). 실제 내담자·사실이 아닌 일반적인 예시 문구입니다.
 _SAMPLES: Dict[str, Dict[str, str]] = {
@@ -108,7 +108,7 @@ def _render(slides: List[Tuple[str, str]], design_id: str, aspect: str = "4:5") 
         if not os.path.exists(photo_path):
             os.makedirs(PREVIEW_DIR, exist_ok=True)
             _placeholder_photo(photo_path)
-        photo = MediaAsset(id="A1", kind="image", source="user", path=photo_path, original_name="placeholder.png")
+        photo = MediaAsset(id="A1", kind="image", source="ai", path=photo_path, original_name="placeholder.png")
         sb = _storyboard(slides, design_id, photo, aspect)
         asyncio.run(CardNewsRendererService(export_dir=out).render_all_slides(sb))
     return [(arche, p) for (arche, _), p in zip(slides, expected)]

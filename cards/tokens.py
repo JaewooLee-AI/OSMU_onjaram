@@ -57,6 +57,8 @@ _COPY: Dict[str, str] = {
     "band_tag_shorts": "REPORT",      # 쇼츠에서 위 띠의 칩
     "shorts_badge": "브리핑",          # 에디토리얼 쇼츠 표지 머리줄 배지
     "qr_caption": "QR을 스캔하면 바로 상담 안내로 연결됩니다",
+    "cta_save": "저장해 두고 다시 꺼내 보세요",   # 상담 안내 카드 아래 저장 권유
+    "cta_takeaway": "",               # 시스템이 넣는 마지막 카드 요약(이 문구면 저장 권유로 바꿔 보임)
     "cta_tag": "상담 문의",            # 상담 안내 카드의 큰 전화번호 칸 머리말
     "next": "NEXT >",
     "phone_prefix": "문의",

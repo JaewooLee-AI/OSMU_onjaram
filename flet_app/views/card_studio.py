@@ -17,7 +17,7 @@ import flet as ft
 
 from flet_app.save_dialog import is_web, save_bytes, zip_files
 
-from cards import card_types, design_templates, ffmpeg_tools, images, preview
+from cards import card_types, design_templates, ffmpeg_tools, images, photo_layout, preview
 from cards.card_renderer import CardNewsRendererService
 from cards.director import plan_cards
 from cards.paths import EXPORTS_DIR
@@ -92,8 +92,10 @@ def _assets_of(campaign: dict) -> list[MediaAsset]:
         if os.path.exists(path):
             kind = "video" if storage.is_video(rel) else "image"
             dur = ffmpeg_tools.probe_duration(path) if kind == "video" else 0.0
-            name = (repo.find_asset_by_rel_path(rel) or {}).get("filename") if kind == "video" else ""
-            out.append(MediaAsset(id=f"A{i}", kind=kind, path=path, duration=dur, original_name=name or os.path.basename(rel)))
+            row = repo.find_asset_by_rel_path(rel) or {}
+            name = row.get("filename") if kind == "video" else ""
+            out.append(MediaAsset(id=f"A{i}", kind=kind, path=path, duration=dur, original_name=name or os.path.basename(rel),
+                                  ai_made=kind == "image" and row.get("source") == "ai"))
     return out
 
 
@@ -111,6 +113,7 @@ def sync_assets(sb: EditableStoryboard, campaign: dict) -> None:
     ]
     for path, asset in current.items():
         if path in known:
+            known[path].ai_made = asset.ai_made      # 블로그에서 만든 AI 그림인지(예전에 저장한 카드에는 표시가 없음)
             continue
         n = max(used, default=0) + 1
         used.add(n)
@@ -171,6 +174,10 @@ def slide_fingerprint(sb: EditableStoryboard, index: int, look: list | None = No
     parts = [sb.design_id, c.slide_type, c.lead_headline, c.body_content, c.takeaway, c.stat_value, c.stat_label,
              c.asset_id, asset.path if asset else "", c.text_position, c.comparison_table, c.style, sb.aspect, c.qr_image, c.qr_caption, c.promo_badge,
              card_look(sb) if look is None else look]
+    big = photo_layout.plan(sb, index)      # 표지 모양·사진 크게 쓰기 — 예전 모양 그대로인 카드는 지문도 그대로
+    if big:
+        band = sb.asset(big.get("band"))
+        parts.append([big.get("cover"), big.get("photo"), band.path if band else ""])
     return hashlib.sha256(json.dumps(parts, ensure_ascii=False, default=str).encode()).hexdigest()[:12]
 
 

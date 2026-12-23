@@ -186,14 +186,14 @@ class EditorialLayoutMixin:
 
     # --- 색 ----------------------------------------------------------------
     def _ed_colors(self, ctx):
-        from cards.card_renderer import luminance, mix, tint
+        from cards.card_renderer import luminance, mix, muted_ink, tint
         c = ctx.c
         if ctx.design.variant == "dark":   # 어두운 배경: 미드나잇 네이비 바탕, 아이보리 글자, 로열 골드 포인트
             bg = getattr(ctx, "dark_bg", None) or T.NAVY
             gold = T.GOLD_LIGHT if luminance(c.secondary) < 0.5 else c.secondary   # 어두운 바탕에서 읽히는 밝기만
             accent = gold if luminance(c.accent) < 0.18 else c.accent
             return {
-                "bg": bg, "ink": T.IVORY, "text": T.IVORY_TEXT, "muted": mix(bg, T.IVORY, 0.58),
+                "bg": bg, "ink": T.IVORY, "text": T.IVORY_TEXT, "muted": muted_ink(T.IVORY, [bg, mix(bg, T.IVORY, 0.10)], 0.42),
                 "line": mix(bg, T.IVORY, 0.18), "panel": mix(bg, T.IVORY, 0.08),
                 "row_panel": mix(bg, T.IVORY, 0.10), "accent": accent, "gold": gold,
                 "navy": mix(bg, T.BLACK, 0.35), "deep": mix(bg, T.BLACK, 0.45),
@@ -207,7 +207,7 @@ class EditorialLayoutMixin:
         navy = c.primary
         return {
             "bg": c.background, "ink": c.primary, "text": mix(c.primary, T.CHARCOAL, 0.65),
-            "muted": mix(c.primary, c.background, 0.48),
+            "muted": muted_ink(c.primary, [c.background, sand], 0.48),
             "line": mix(c.primary, c.background, 0.84), "panel": T.WHITE, "row_panel": sand,
             "accent": c.accent, "gold": gold, "navy": navy,
             "deep": mix(navy, T.BLACK, 0.45), "chip": mix(navy, T.IVORY, 0.14), "soft": mix(navy, T.IVORY, 0.20),
@@ -729,7 +729,8 @@ class EditorialLayoutMixin:
         lead_h = sum(len(b) * lead_lh for b in lead_blocks) + (gap if lead_blocks else 0)
         other_h = min(int(104 * fs), 104)
         avail = (y1 - y0) - lead_h - len(others) * (other_h + 12)
-        hero_h = max(170, min(int((540 if card else 440) * fs), avail))
+        compact = bool(getattr(ctx, "cta_compact", False))                # 사진 띠가 있는 안내 카드: 전화 칸을 줄이고 로고는 사진 위에
+        hero_h = max(170, min(300 if compact else int((540 if card else 440) * fs), avail))
         if hero_h > avail and others:                                     # 자리가 모자라면 아래 줄을 낮춘다
             other_h = max(64, ((y1 - y0) - lead_h - hero_h) // len(others) - 12)
         total = lead_h + hero_h + len(others) * (other_h + 12)
@@ -750,7 +751,7 @@ class EditorialLayoutMixin:
         draw.rectangle([x0, y + 22, x0 + 9, y + hero_h - 22], fill=gold)
         ix = x0 + 48
         iw = (x1 - 40) - ix
-        logo = self._logo_rgba(ctx, min(116, max(0, hero_h - 70)), plate=True) if card and hero_h >= 200 else None
+        logo = self._logo_rgba(ctx, min(116, max(0, hero_h - 70)), plate=True) if card and not compact and hero_h >= 200 else None
         if logo is not None:                                              # 회사 로고: 전화 칸 오른쪽 위(글자 폭은 그만큼 줄임)
             img.paste(logo, (int(x1 - 36 - logo.width), int(y + 30)), logo)
             iw -= logo.width + 24
@@ -969,6 +970,28 @@ class EditorialLayoutMixin:
             reg["rows"].append(row)
 
     # --- 본체 ----------------------------------------------------------------
+    def _ed_big(self, img, draw, ctx, k, photo, t: str) -> bool:
+        """사진을 크게 쓰는 배치(cards/layout_big.py). 해당이 없거나 자리가 모자라면 False."""
+        P, foot_top = self.ED_PAD, self.HEIGHT - 86 - 24
+        if ctx.big.get("photo"):
+            return self._big_body(img, ctx, k, photo, _lines(ctx.slide.body_content, 6), 0, P, self._ed_paragraph, ctx.big["photo"],
+                                  lambda d: self._ed_header(d, ctx, k), lambda: self._ed_footer(draw, ctx, k), foot_top, self._ed_fs)
+        if not ctx.big.get("band"):
+            return False
+        if t == "call_to_action":
+            if not self._big_cta(img, draw, ctx, k, photo, 0, P, foot_top, self._r(12)):
+                return False
+        else:
+            items = _lines(ctx.slide.body_content, 6)
+            take = 92 if take_mode(ctx.slide) != "none" else 0
+            if not self._big_steps(img, draw, ctx, k, photo, items, 0, P, foot_top - take - (34 if take else 0),
+                                   lambda b: self._ed_rows(img, draw, ctx, k, items, b, "number")):
+                return False
+            if take:
+                draw_take_line(self, draw, ctx, k, (P, foot_top - 92, self.WIDTH - P, foot_top))
+        self._ed_footer(draw, ctx, k)
+        return True
+
     def _layout_ed(self, ctx, photo: Optional[Image.Image]) -> Image.Image:
         from cards.card_renderer import normalize_table
 
@@ -989,9 +1012,13 @@ class EditorialLayoutMixin:
         if t == "cover" and (not shorts or photo is None):
             # 표지 전용 화면: 사진을 가득 깔고 큰 제목(쇼츠는 사진이 없을 때만 — 사진이 있으면 사진 칸을 따로 움직인다)
             top = getattr(self, "safe_top", 0)
+            if not shorts and ctx.big.get("cover") and self._big_cover(img, ctx, k, photo, top, P, ctx.big["cover"]):
+                return img
             draw.rectangle([0, top, W, top + 8], fill=k.get("gold", k["accent"]))
             series = (getattr(ctx.el, "series_label", "") or "").strip()
             self._hero_cover(img, ctx, k, photo, top + 8, P, 0, chip=series or KICKERS.get("cover", ""))
+            return img
+        if not shorts and photo is not None and self._ed_big(img, draw, ctx, k, photo, t):
             return img
         y = self._ed_header(draw, ctx, k)
         # 쇼츠는 요약 띠·바닥글을 그리지 않고(자막이 그 자리를 맡는다) 내용 칸을 자막 바로 위까지 쓴다
