@@ -4,7 +4,9 @@ version = "0.1.0"
 description = "온자람 OSMU — Flet 데스크톱 앱"
 requires-python = ">=3.10"
 dependencies = [
-    "flet>=1.0.0",
+    # 빌드 도구(.github/workflows/flet-windows-build.yml의 flet)와 같은 버전이어야 한다.
+    # 범위로 두면 앱 안에 더 새 flet이 들어가 빌드 도구와 어긋난다(tests/test_flet_pinned.py가 확인).
+    "flet==1.0.2",
     "python-dotenv>=1.0",
     "cryptography>=43.0",
     "openai>=1.40",
