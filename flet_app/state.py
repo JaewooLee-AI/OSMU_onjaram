@@ -62,6 +62,8 @@ class AppState:
     studio_campaign_id: Optional[str] = None
     navigate_to_studio: Optional[Callable[[], None]] = None
     navigate_to_library: Optional[Callable[[], None]] = None   # 보관함으로
+    # 보관함을 걸러진 상태로 열 때 넣는 값(예: {"status": "draft"}) — 보관함이 열리면서 한 번 쓰고 비운다
+    library_filter: Optional[dict] = None
     navigate_to_settings: Optional[Callable[[], None]] = None  # 설정으로
     editing_brand_kit_id: Optional[int] = None
     # (뉴스 큐레이션은 M0에서 뺐음 — 다시 넣을 때 쓸 자리) 그 화면에서 고른 킷.

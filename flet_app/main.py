@@ -195,6 +195,7 @@ def main(page: ft.Page) -> None:
         guard = state.before_leave
         if guard is None or index == current_index[0]:
             rail.selected_index = index
+            rail.update()                     # 화면 안의 버튼으로 옮겨 온 경우에도 메뉴 표시가 따라오게
             show(index)
             return
         stay = current_index[0]

@@ -39,6 +39,10 @@ def ffprobe() -> str:
     return _find("ffprobe") or "ffprobe"
 
 
+class Cancelled(BaseException):
+    """사용자가 만드는 일을 취소함. '실패하면 대신 만들기'(except Exception)에 걸리지 않게 BaseException으로 둔다."""
+
+
 def available() -> bool:
     return bool(_find("ffmpeg") and _find("ffprobe"))
 

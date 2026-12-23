@@ -4,7 +4,7 @@ import datetime as dt
 
 import pytest
 
-from cards import ai_video, ffmpeg_tools, shorts_ed, shorts_script
+from cards import ai_video, ffmpeg_tools, image_variety, shorts_ed, shorts_script
 from core import google_catalog as g, repo, storage
 from test_shorts_ed import _sb, seeded  # noqa: F401 — seeded는 자동 적용 픽스처
 from test_video_upload import _clip
@@ -175,4 +175,67 @@ def test_user_written_card_scene_skips_variation_and_marks_vault(tmp_path):
     res = images.generate_missing(sb, str(tmp_path), generate=lambda m, pr, a: (b"\x89PNG" + b"0" * 2000, ".png", {}), only=[i])
     assert res["made"] == 1
     asset = sb.asset(sb.card_slides[i].asset_id)
-    assert asset.description.endswith("직접 쓴 설명")
+    assert "직접 쓴 설명" in asset.description
+
+
+# --- 그림 느낌: 카드 그림을 따르기 ---
+
+def _card_image(sb, tmp_path, description, path=None):
+    from cards.schema import MediaAsset
+    sb.assets.append(MediaAsset(id="G90", kind="image", source="ai", path=path or str(tmp_path / "x.png"), description=description))
+    sb.card_slides[0].asset_id = "G90"
+
+
+def test_auto_look_follows_card_illustration(tmp_path):
+    sb = _sb(tmp_path)
+    for s in sb.card_slides:
+        s.asset_id = None
+    assert ai_video.resolve_look(sb) is None                      # 따를 그림이 없으면 예전 실사 느낌
+    assert ai_video.VIDEO_STYLE in ai_video.build_prompt(sb) and "실사" in ai_video.describe_look(sb)
+    _card_image(sb, tmp_path, "겨울 숲길 | 수채화 · 겨울빛")
+    look = ai_video.resolve_look(sb)
+    p = ai_video.build_prompt(sb, look=look)
+    assert look.label == "수채화 · 겨울빛" and look.label in ai_video.describe_look(sb)
+    assert "watercolor" in p and "do not turn photorealistic" in p and "documentary footage" not in p and "NO TEXT" in p
+
+
+def test_auto_look_reads_vault_record_of_blog_image(tmp_path):
+    import io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 64), "white").save(buf, "PNG")
+    rel = storage.save_upload(buf.getvalue(), "그림.png", source="ai", prompt="바닷가 | 판화 느낌 · 노을")
+    rel = rel if isinstance(rel, str) else rel["rel_path"]
+    sb = _sb(tmp_path)
+    for s in sb.card_slides:
+        s.asset_id = None
+    _card_image(sb, tmp_path, "", path=str(storage.abs_path(rel)))
+    assert ai_video.card_look(sb).label == "판화 느낌 · 노을"
+
+
+def test_chosen_look_wins_but_keeps_card_palette(tmp_path):
+    sb = _sb(tmp_path)
+    _card_image(sb, tmp_path, "숲 | 수채화 · 겨울빛")
+    look = ai_video.resolve_look(sb, "film")
+    assert look.label == "필름 사진 · 겨울빛"
+    p = ai_video.build_prompt(sb, look=look)
+    assert "Live-action footage" in p and "photorealistic" not in p
+    own = ai_video.build_prompt(sb, user_prompt="종이 공예 느낌의 작은 마을", look=look)
+    assert "35mm" not in own and "Follow the medium" in own       # 직접 쓴 그림 방식이 우선
+
+
+@needs_ffmpeg
+def test_video_records_its_look(tmp_path):
+    _video_model()
+    sb = _sb(tmp_path)
+    seen = []
+    clip = open(_clip(tmp_path / "o.mp4", 4), "rb").read()
+    res = ai_video.make_cover_video(sb, 4, "360p", generate=lambda m, p, *a: seen.append(p) or clip, look="paper")
+    assert "cut-paper" in seen[0] and image_variety.style_in(sb.asset(res["asset_id"]).description) == "paper"
+
+
+def test_subject_is_kept_clear_of_text_for_each_shorts_layout(tmp_path):
+    sb = _sb(tmp_path)
+    assert "upper half" in ai_video.build_prompt(sb) and "upper half" in ai_video.build_prompt(sb, user_prompt="강가의 두 사람")
+    assert "upper third calm" in ai_video.build_prompt(sb, layout="full")
+    assert "center of the frame" in ai_video.build_prompt(sb, layout="band")

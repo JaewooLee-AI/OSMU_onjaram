@@ -457,10 +457,10 @@ class StillSource:
 class PairSource:
     """사진 두 장: 가운데에서 0.6초 동안 겹쳐 바뀜."""
 
-    def __init__(self, paths: List[str], size, frames: int, motion: str):
+    def __init__(self, paths: List[str], size, frames: int, motion: str, fps: int = FPS):
         self.a = StillSource(paths[0], size, frames, motion)
         self.b = StillSource(paths[1], size, frames, "zoom_out" if motion == "zoom_in" else motion)
-        self.mid, self.fade = frames / 2, 0.6 * FPS
+        self.mid, self.fade = frames / 2, 0.6 * fps
 
     def frame(self, i: int) -> Image.Image:
         k = (i - (self.mid - self.fade / 2)) / self.fade
@@ -474,10 +474,10 @@ class PairSource:
 class VideoSource:
     """영상: FFmpeg가 크기·속도를 맞춰 RGB 프레임을 흘려 준다(짧으면 처음부터 반복, 원래 소리는 쓰지 않음)."""
 
-    def __init__(self, path: str, size, frames: int, clip_start: float = 0.0, speed: float = 1.0):
+    def __init__(self, path: str, size, frames: int, clip_start: float = 0.0, speed: float = 1.0, fps: int = FPS):
         self.w, self.h = size
         spd = f"setpts=PTS/{speed:.4f}," if abs(speed - 1.0) > 0.001 else ""
-        vf = f"{spd}fps={FPS},scale={self.w}:{self.h}:force_original_aspect_ratio=increase,crop={self.w}:{self.h},format=rgb24"
+        vf = f"{spd}fps={fps},scale={self.w}:{self.h}:force_original_aspect_ratio=increase,crop={self.w}:{self.h},format=rgb24"
         cmd = [ffmpeg_tools.ffmpeg(), "-v", "error", "-stream_loop", "-1", "-ss", f"{max(0.0, clip_start):.3f}", "-i", path, "-an",
                "-vf", vf, "-frames:v", str(frames), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
         self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **ffmpeg_tools.no_window())
@@ -523,11 +523,11 @@ def arrangement(media, size: Tuple[int, int]) -> str:
     return "window" if shorts_ed.is_landscape(size) else "fill"
 
 
-def make_source(media, size: Tuple[int, int], frames: int, motion: str):
+def make_source(media, size: Tuple[int, int], frames: int, motion: str, fps: int = FPS):
     if media.kind == "video":
-        return VideoSource(media.paths[0], size, frames, media.clip_start, getattr(media, "speed", 1.0) or 1.0)
+        return VideoSource(media.paths[0], size, frames, media.clip_start, getattr(media, "speed", 1.0) or 1.0, fps)
     if media.kind == "image_pair":
-        return PairSource(media.paths[:2], size, frames, motion)
+        return PairSource(media.paths[:2], size, frames, motion, fps)
     return StillSource(media.paths[0], size, frames, motion)
 
 
@@ -536,9 +536,10 @@ def make_source(media, size: Tuple[int, int], frames: int, motion: str):
 # =============================================================================
 class TypoScene:
     def __init__(self, content: Content, pal: dict, arrange: str, msize: Tuple[int, int], series: str, page: str,
-                 frames: int, last: bool, animated: bool, progress: Tuple[float, float], logo: str = ""):
+                 frames: int, last: bool, animated: bool, progress: Tuple[float, float], logo: str = "", fps: int = FPS):
         self.c, self.pal, self.arr = content, pal, arrange
-        self.frames, self.dur = frames, frames / FPS
+        self.fps = fps                                # 완성본은 30, 움직이는 미리보기는 낮은 프레임 수
+        self.frames, self.dur = frames, frames / fps
         self.last, self.animated, self.progress = last, animated, progress
         pad = 64
         self.pad = pad
@@ -686,7 +687,7 @@ class TypoScene:
         return layer
 
     def frame(self, i: int, media_frame: Optional[Image.Image]) -> Image.Image:
-        t = i / FPS
+        t = i / self.fps
         canvas = self.bg.copy() if self.arr != "fill" else Image.new("RGBA", (W, H), (0, 0, 0, 255))
         if media_frame is not None:
             m = media_frame.convert("RGBA")
@@ -708,9 +709,7 @@ class TypoScene:
                 pw = prog(t, 0, 0.5) if self.animated else 1.0
                 m.putalpha(self._mask.point(lambda v, pw=pw: int(v * pw)) if pw < 1 else self._mask)
                 canvas.alpha_composite(m, (x, int(y + 30 * (1 - pw))))
-        moving = self.animated and (self.static_layer is None or t < self.anim_end + 0.05 or
-                                    (not self.last and t >= self.dur - EXIT - 0.02))
-        if moving:
+        if self._moving(t):
             layer = self._text_layer(t)
             if self.animated and t >= self.anim_end and not (not self.last and t >= self.dur - EXIT - 0.02):
                 self.static_layer = layer
@@ -719,13 +718,36 @@ class TypoScene:
                 self.static_layer = self._text_layer(max(self.anim_end, 10.0) if self.animated else 0.0)
             layer = self.static_layer
         canvas.alpha_composite(layer)
+        self._bar(canvas, t)
+        return canvas
+
+    def _moving(self, t: float) -> bool:
+        return self.animated and (self.static_layer is None or t < self.anim_end + 0.05 or
+                                  (not self.last and t >= self.dur - EXIT - 0.02))
+
+    def held(self, i: int) -> bool:
+        """이 프레임은 진행 막대 말고는 앞 프레임과 똑같은가(미디어가 없고 글자가 다 나와 멈춘 동안)."""
+        return self.arr == "none" and self.static_layer is not None and not self._moving(i / self.fps)
+
+    def _bar(self, canvas: Image.Image, t: float, top: int = 0) -> None:
+        """진행 막대. top: canvas가 화면의 몇 번째 줄부터인지(막대 띠만 다시 그릴 때)."""
         g0, g1 = self.progress
+        y = BAR_Y - top
         d = ImageDraw.Draw(canvas)
         frac = g0 + (g1 - g0) * min(1.0, t / max(0.01, self.dur))
-        d.rounded_rectangle([self.pad, BAR_Y, W - self.pad, BAR_Y + BAR_H], radius=4, fill=(255, 255, 255, 70))
+        d.rounded_rectangle([self.pad, y, W - self.pad, y + BAR_H], radius=4, fill=(255, 255, 255, 70))
         if frac > 0:
-            d.rounded_rectangle([self.pad, BAR_Y, self.pad + (W - 2 * self.pad) * frac, BAR_Y + BAR_H], radius=4, fill=rgb(self.pal["accent"]) + (255,))
-        return canvas
+            d.rounded_rectangle([self.pad, y, self.pad + (W - 2 * self.pad) * frac, y + BAR_H], radius=4, fill=rgb(self.pal["accent"]) + (255,))
+
+    def held_parts(self) -> Tuple[bytes, Image.Image, bytes]:
+        """멈춘 화면을 (막대 위 줄들, 막대 띠 그림, 막대 아래 줄들)로 — 매 프레임 띠만 새로 그리면 된다."""
+        canvas = self.bg.copy()
+        canvas.alpha_composite(self.static_layer)
+        y0, y1 = self.BAR_ROWS
+        return (canvas.crop((0, 0, W, y0)).convert("RGB").tobytes(), canvas.crop((0, y0, W, y1)),
+                canvas.crop((0, y1, W, H)).convert("RGB").tobytes())
+
+    BAR_ROWS = (BAR_Y - 2, BAR_Y + BAR_H + 3)
 
 
 def count_up(final: str, frac: float) -> str:
@@ -743,17 +765,28 @@ def count_up(final: str, frac: float) -> str:
 
 def render_segment(out: str, content: Content, pal: dict, media, frames: int, *, series: str = "", page: str = "",
                    last: bool = False, animated: bool = True, progress: Tuple[float, float] = (0.0, 1.0), motion: str = "zoom_in",
-                   logo: str = "") -> dict:
-    """장면 하나를 `frames`장짜리 H.264 조각으로. 반환: {'arrangement', 'trimmed'}. 영상을 읽지 못하면 RuntimeError."""
+                   logo: str = "", fps: int = FPS, stop=None) -> dict:
+    """장면 하나를 `frames`장짜리 H.264 조각으로. 반환: {'arrangement', 'trimmed'}. 영상을 읽지 못하면 RuntimeError.
+    stop()이 참이 되면 그 자리에서 멈춘다(ffmpeg_tools.Cancelled)."""
     size = media_size(media)
     arr = arrangement(media, size)
-    scene = TypoScene(content, pal, arr, size, series, page, frames, last, animated, progress, logo)
-    source = make_source(media, scene.media_box(), frames, motion) if arr != "none" else None
-    cmd = [ffmpeg_tools.ffmpeg(), "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS),
-           "-i", "-", "-frames:v", str(frames), "-pix_fmt", "yuv420p", *ffmpeg_tools.h264_args("good", "veryfast"), "-r", str(FPS), out]
+    scene = TypoScene(content, pal, arr, size, series, page, frames, last, animated, progress, logo, fps)
+    source = make_source(media, scene.media_box(), frames, motion, fps) if arr != "none" else None
+    cmd = [ffmpeg_tools.ffmpeg(), "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(fps),
+           "-i", "-", "-frames:v", str(frames), "-pix_fmt", "yuv420p", *ffmpeg_tools.h264_args("good", "veryfast"), "-r", str(fps), out]
     enc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, **ffmpeg_tools.no_window())
     try:
+        held = None
         for i in range(frames):
+            if stop is not None and stop():
+                raise ffmpeg_tools.Cancelled
+            if scene.held(i):      # 글자가 다 나와 멈춘 동안은 화면을 다시 합치지 않고 진행 막대 띠만 바꿔 보낸다(결과는 같음)
+                held = held or scene.held_parts()
+                strip = held[1].copy()
+                scene._bar(strip, i / fps, scene.BAR_ROWS[0])
+                for part in (held[0], strip.convert("RGB").tobytes(), held[2]):
+                    enc.stdin.write(part)
+                continue
             mf = source.frame(i) if source is not None else None
             enc.stdin.write(scene.frame(i, mf).convert("RGB").tobytes())
         enc.stdin.close()

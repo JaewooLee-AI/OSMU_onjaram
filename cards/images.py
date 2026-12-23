@@ -23,7 +23,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PIL import Image, ImageOps
 
-from cards import design_templates, image_variety
+from cards import design_templates, image_planner, image_variety
 from cards.schema import EditableStoryboard, MediaAsset
 from core import repo, storage
 from core.crypto_utils import decrypt_api_key
@@ -187,12 +187,13 @@ def describe_estimate(est: Dict[str, Any]) -> str:
 
 
 def recent_ai_prompts(limit: int = 8) -> List[str]:
-    """보관함에 최근 쌓인 AI 그림 설명 — 새로 만들 때 같은 장소·빛·시점을 피하는 데 쓴다."""
+    """보관함에 최근 쌓인 AI 그림 설명(최신부터) — 새로 만들 때 같은 장면·축·느낌을 피하는 데 쓴다."""
     try:
-        rows, _ = repo.search_assets(kind="image", source="ai", limit=limit)
+        rows, _ = repo.search_assets(kind="image", source="ai", limit=200)
     except Exception:  # noqa: BLE001
         return []
-    return [r.get("prompt") or "" for r in rows]
+    rows.sort(key=lambda r: r.get("created_at") or "", reverse=True)   # 검색은 ★를 앞에 두므로 만든 순서로 다시
+    return [r.get("prompt") or "" for r in rows[:limit]]
 
 
 def scene_of(sb: EditableStoryboard, index: int) -> str:
@@ -201,18 +202,42 @@ def scene_of(sb: EditableStoryboard, index: int) -> str:
 
 
 def build_prompt(sb: EditableStoryboard, index: int, variation: Optional[image_variety.Variation] = None,
-                 previous: str = "") -> str:
-    """카드 한 장의 그림 프롬프트. 장소·빛·시점(`variation`)을 장마다 다르게 붙여 같은 그림이 반복되지 않게 한다.
-    표지는 제목 자리를 비운 넓은 장면. `previous`(다시 만들 때 이전 그림 설명)가 있으면 그것과 다르게."""
+                 previous: str = "", look: Optional[image_variety.Look] = None, planned: str = "") -> str:
+    """카드 한 장의 그림 프롬프트. `planned`(cards/image_planner.py가 정한 장면)가 있으면 그 장면을, 없으면 카드의 장면 설명에
+    장소·빛·시점(`variation`)을 붙인다(장면과 부딪히는 축은 뺌). 표지는 제목 자리를 비운 넓은 장면.
+    `previous`(다시 만들 때 이전 그림 설명)가 있으면 그것과 다르게. `look`은 스타일·색감."""
     slide = sb.card_slides[index]
     design = design_templates.get(sb.design_id)
     style = design.style_prompt.strip() or DEFAULT_STYLE
     extra = COVER_SPACE if slide.slide_type == "cover" else ""
     if slide.image_prompt_user and slide.image_prompt.strip():
-        return image_variety.compose_custom(slide.image_prompt, style, SAFETY_RULE, previous=previous, extra=extra)
+        return image_variety.compose_custom(slide.image_prompt, look.prompt(slide.image_prompt) if look else style, SAFETY_RULE,
+                                            previous=previous, extra=extra)
+    if look:
+        style = look.prompt()
+    if planned:
+        return image_variety.compose(planned, None, style, SAFETY_RULE, previous=previous, extra=extra)
     if variation is None:
         variation = image_variety.Picker().next(view=COVER_VIEW if slide.slide_type == "cover" else None)
-    return image_variety.compose(scene_of(sb, index), variation, style, SAFETY_RULE, previous=previous, extra=extra)
+    scene = scene_of(sb, index)
+    return image_variety.compose(scene, image_variety.fit(scene, variation, keep_light=look is None), style, SAFETY_RULE,
+                                 previous=previous, extra=extra)
+
+
+def card_looks(sb: EditableStoryboard, count: int, choice: str, recent: List[str], rng: random.Random,
+               redo: bool = False) -> List[image_variety.Look]:
+    """카드 묶음의 그림 느낌: 스타일은 묶음 전체에서 하나(이미 있는 AI 그림을 따름), 색감은 처음 만들 때 하나로 통일하고
+    한 장만 다시 만들 때는 새로 고른다."""
+    mine = [a.description for a in sb.assets if a.source == "ai" and a.kind == "image"][::-1]
+    style = image_variety.valid_choice(choice)
+    if style not in image_variety.STYLES:
+        in_use = {s.asset_id for s in sb.card_slides if s.asset_id}
+        kept = [image_variety.style_in(a.description) for a in sb.assets if a.id in in_use and a.source == "ai"]
+        kept = [k for k in kept if k and (style == image_variety.AUTO or image_variety.STYLES[k][1] == style)]
+        others = len([a for a in sb.assets if a.id in in_use and a.source == "ai"]) > 1
+        style = kept[0] if kept and (others or not redo) else image_variety.pick_style(style, mine + recent, rng)
+    palette = image_variety.pick_palettes(1, mine + recent, rng)[0]
+    return [image_variety.Look(style, palette)] * count
 
 
 COVER_VIEW = "wide establishing shot with lots of space"
@@ -317,9 +342,12 @@ def _generate_gemini(
 
 
 def test_generate_sample(model_id: str, image_size: Optional[str] = None) -> Tuple[bytes, str, Dict[str, Any]]:
-    """설정 화면 시범 테스트용 1장 생성(장소·빛·시점은 매번 다르게)."""
-    prompt = image_variety.compose("A calm everyday scene that feels safe and hopeful", image_variety.Picker().next(),
-                                   DEFAULT_STYLE, SAFETY_RULE)
+    """설정 화면 시범 테스트용 1장 생성(장소·시점·그림 느낌은 매번 다르게)."""
+    rng = random.Random()
+    look = image_variety.Look(image_variety.pick_style(image_variety.saved_choice(), [], rng), image_variety.pick_palettes(1, [], rng)[0])
+    scene = "A calm everyday scene that feels safe and hopeful"
+    prompt = image_variety.compose(scene, image_variety.fit(scene, image_variety.Picker().next(), keep_light=False),
+                                   look.prompt(), SAFETY_RULE)
     return _generate_gemini(model_id, prompt, "4:5", image_size=image_size, ref_image_path=current_style_ref_path())
 
 
@@ -335,8 +363,15 @@ def generate_missing(
     progress: Optional[Callable[[str], None]] = None,
     only: Optional[List[int]] = None,
     rng: Optional[random.Random] = None,
+    look: Optional[str] = None,
+    keep_scenes: bool = False,
+    source: str = "",
+    ask: Optional[Callable[[str, str, int], str]] = None,
 ) -> Dict[str, Any]:
     """AI로 만들 카드의 이미지를 만들어 배치합니다. 반환: {"made": n, "failed": [(번호, 오류)], "estimate": …}.
+
+    장면은 카드 내용으로 한꺼번에 기획합니다(cards/image_planner.py). `keep_scenes=True`면 카드의 장면 설명을 그대로 씁니다
+    ('말로 고치기'로 그림을 바꿔 달라고 한 경우). `look`: 그림 느낌(image_variety.look_choices의 키, 비우면 마지막에 고른 값).
 
     '이미지 생성' 슬롯의 모델만 씁니다(없으면 오류). 한 장이 실패해도 나머지는 계속하지만, 인증·권한 오류면 즉시 멈춰
     불필요한 호출을 막습니다. 만든 장마다 사용량을 기록합니다(등록 단가가 있으면 금액 계산)."""
@@ -353,17 +388,48 @@ def generate_missing(
         generate = _generate_gemini
     os.makedirs(os.path.join(out_dir, "ai"), exist_ok=True)
     # 이 카드 묶음에 이미 있는 AI 그림의 장소·빛·시점은 피하고, 이번에 만드는 장끼리도 겹치지 않게 고른다.
-    picker = image_variety.Picker(rng=rng, avoid=[a.description for a in sb.assets if a.source == "ai"] + recent_ai_prompts())
+    rng = rng or random.Random()
+    recent = recent_ai_prompts(16)
+    picker = image_variety.Picker(rng=rng, avoid=[a.description for a in sb.assets if a.source == "ai"] + recent[:8])
+
+    def prev_of(index: int) -> str:
+        cur = _asset(sb, sb.card_slides[index].asset_id)
+        return cur.description if (cur is not None and cur.source == "ai") else ""
+
+    choice = image_variety.saved_choice() if look is None else look
+    own_style = bool(design_templates.get(sb.design_id).style_prompt.strip()) and image_variety.valid_choice(choice) == image_variety.AUTO
+    looks: Dict[int, image_variety.Look] = {}
+    if not own_style:      # 디자인에 그림 스타일이 정해져 있으면(이전 일러스트형 등) 자동일 때는 그 스타일을 따른다
+        looks = dict(zip(est["targets"], card_looks(sb, len(est["targets"]), choice, recent, rng, redo=only is not None)))
+    planned: Dict[int, image_planner.Planned] = {}
+    auto = [i for i in est["targets"] if not (sb.card_slides[i].image_prompt_user and sb.card_slides[i].image_prompt.strip())]
+    if looks and auto and not keep_scenes:
+        if progress:
+            progress("그림 장면을 정하는 중…")
+        spots = [image_planner.Spot(" / ".join(t for t in (sb.card_slides[i].lead_headline.replace("*", ""),
+                                                             sb.card_slides[i].body_content.replace("\n", " "),
+                                                             sb.card_slides[i].takeaway) if t),
+                                    cover=sb.card_slides[i].slide_type == "cover", previous=prev_of(i)) for i in auto]
+        text = source or "\n".join(f"{s.lead_headline}: {s.body_content}".replace("*", "") for s in sb.card_slides)
+        mine = [a.description for a in sb.assets if a.source == "ai" and a.kind == "image"][::-1]
+        result_plan = image_planner.plan(text, spots, [looks[i] for i in auto], list(dict.fromkeys(mine + recent)), rng, ask=ask)
+        planned = {auto[k]: v for k, v in result_plan.items()}
     for n, index in enumerate(est["targets"], 1):
         if progress:
             progress(f"AI 이미지 만드는 중… ({n}/{len(est['targets'])})")
         slide = sb.card_slides[index]
-        cur = _asset(sb, slide.asset_id)
-        previous = cur.description if (cur is not None and cur.source == "ai") else ""
+        previous = prev_of(index)
         variation = picker.next(view=COVER_VIEW if slide.slide_type == "cover" else None)
-        prompt = build_prompt(sb, index, variation, previous=previous)
+        scene = planned.get(index)
+        prompt = build_prompt(sb, index, variation, previous=previous, look=looks.get(index), planned=scene.scene if scene else "")
         custom = bool(slide.image_prompt_user and slide.image_prompt.strip())
-        desc = image_variety.custom_summary(slide.image_prompt) if custom else image_variety.summary(scene_of(sb, index), variation)
+        if custom:
+            desc = image_variety.custom_summary(slide.image_prompt, looks.get(index))
+        elif scene:
+            desc = image_variety.summary(scene.caption, None, looks.get(index))
+        else:
+            own = scene_of(sb, index)
+            desc = image_variety.summary(own, image_variety.fit(own, variation, keep_light=index not in looks), looks.get(index))
         call = generate
         if previous and generate is _generate_gemini:
             # 다시 만들 때는 스타일 기준 이미지를 붙이지 않는다 — 참조 그림이 구도·소재까지 끌어당겨 비슷해지는 것을 막는다.
@@ -381,7 +447,7 @@ def generate_missing(
         try:
             rel = storage.save_upload(
                 data, f"AI_card_{asset_id}{ext}", source="ai", category="카드뉴스", tags=["카드뉴스", "AI"],
-                prompt=desc[:240], model_id=model["model_id"],
+                prompt=desc[:400], model_id=model["model_id"],
                 cost_usd=est["per_image"],
                 keep_original=True,
             )

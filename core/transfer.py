@@ -68,6 +68,7 @@ APP_STATE_PARTS = {
     # ai_workers.write_quality.STATE_KEY·LEVELS_KEY와 같은 값(고정 모델은 등록 번호가 아니라 벤더·모델 ID로 저장해 옮겨도 맞음)
     "write_quality_default": "company",
     "write_quality_levels": "company",
+    "image_look": "company",            # cards.image_variety.CHOICE_KEY와 같은 값
     repo.USD_KRW_STATE_KEY: "cost_settings",
     repo.BUDGET_STATE_KEY: "cost_settings",
 }

@@ -186,7 +186,7 @@ def test_video_ends_on_the_finished_last_screen_and_holds_it(tmp_path, layout):
 
 
 def test_scene_preview_stills_without_voice_or_video(tmp_path):
-    """③ 장면 미리보기: 음성·영상 없이 장면마다 9:16 화면 한 장(빠르게). 로고는 첫 장면에만 넘어간다."""
+    """③ 쇼츠 미리보기의 글자 중심 화면: 음성·영상 없이 장면마다 9:16 화면 한 장(빠르게). 로고는 첫 장면에만 넘어간다."""
     import time
     from PIL import Image
     from cards.shorts_renderer import ShortsRendererService
@@ -202,3 +202,22 @@ def test_scene_preview_stills_without_voice_or_video(tmp_path):
     import pytest
     with pytest.raises(ValueError):
         ShortsRendererService(export_dir=str(tmp_path / "o2")).preview_stills(sb, str(tmp_path / "pv2"))
+
+
+def test_held_frames_give_the_same_video(tmp_path, monkeypatch):
+    """글자가 멈춘 동안 진행 막대 띠만 바꿔 보내는 빠른 길이 매번 다 그린 것과 똑같은 영상을 만든다."""
+    from cards import design_templates
+    pal = shorts_ed.full_palette(design_templates.get("editorial"))
+    sb = _sb(tmp_path)
+    content = shorts_typo.content_of(next(c for c in sb.card_slides if c.slide_type == "checklist"))
+    kw = dict(series="온자람", page="02 / 05", progress=(0.2, 0.6), fps=12)
+    used = []
+    real = shorts_typo.TypoScene.held
+    monkeypatch.setattr(shorts_typo.TypoScene, "held", lambda s, i: used.append(real(s, i)) or used[-1])
+    shorts_typo.render_segment(str(tmp_path / "a.mp4"), content, pal, None, 60, **kw)
+    assert sum(used) > 15
+    monkeypatch.setattr(shorts_typo.TypoScene, "held", lambda s, i: False)
+    shorts_typo.render_segment(str(tmp_path / "b.mp4"), content, pal, None, 60, **kw)
+    md5 = [subprocess.run([ffmpeg_tools.ffmpeg(), "-v", "error", "-i", str(tmp_path / f"{n}.mp4"), "-f", "md5", "-"], capture_output=True).stdout
+           for n in "ab"]
+    assert md5[0] and md5[0] == md5[1]

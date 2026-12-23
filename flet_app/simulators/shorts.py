@@ -148,9 +148,4 @@ def render(campaign: dict, handle: str = "@handle", show_dead_zone: bool = True)
 
     return ft.Column(
         [frame, script_panel], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=16,
-        scroll=ft.ScrollMode.AUTO,
     )
-
-
-def height() -> int:
-    return 1080

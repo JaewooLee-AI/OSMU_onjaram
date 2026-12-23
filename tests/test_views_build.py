@@ -690,7 +690,7 @@ def test_published_posts_keep_their_card_work_and_stay_reachable(populated, tmp_
     assert keys.index(cid) > keys.index(populated["b"]["id"])             # 게시 완료 글은 진행 중인 글 뒤쪽
 
     board = dashboard_view.build(page, AppState())
-    buttons = [getattr(b, "content", None) for b in _collect(board, ft.TextButton)]
+    buttons = [b.tooltip for b in _collect(board, ft.IconButton)]
     assert "카드·쇼츠" in buttons and "작업 열기" in buttons
 
 

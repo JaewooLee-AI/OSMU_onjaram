@@ -20,7 +20,7 @@ import time
 
 import flet as ft
 
-from flet_app import video_upload
+from flet_app import image_look, video_upload
 
 from ai_workers import blog_images, content_mode, factsheet, formatting, post_types, vision, web_research, write_quality
 from ai_workers.content_writer import (
@@ -168,7 +168,7 @@ def _build_sim_panel(campaign_id: str, scale: float, sim_state: dict, refresh_si
         is_mobile=sim_state["is_mobile"], brand_kit=brand_kit, show_dead_zone=sim_state["show_dead_zone"],
     )
 
-    return ft.Column(
+    return _scroll_pane(
         [
             ft.Row([ft.Icon(ft.Icons.DEVICES_OUTLINED, size=18, color=BRAND_COLORS["primary"]),
                     ft.Text("채널 시뮬레이터", font_family=FONT_SEMIBOLD, weight=ft.FontWeight.BOLD, size=fs(14, scale))], spacing=6),
@@ -176,7 +176,7 @@ def _build_sim_panel(campaign_id: str, scale: float, sim_state: dict, refresh_si
             *toggles,
             ft.Container(content=preview, padding=ft.Padding.only(top=8)),
         ],
-        spacing=8, scroll=ft.ScrollMode.AUTO, expand=True,
+        spacing=8,
     )
 
 
@@ -438,7 +438,7 @@ def _build_campaign_editor(
     )
     memo_field = ft.TextField(
         label="담당자 메모 (초안의 씨앗)", value=campaign.get("memo") or "",
-        multiline=True, min_lines=5, max_lines=10, expand=True,
+        multiline=True, min_lines=5, expand=True,
         hint_text="예: 청년 마음돌봄 특강 모집. 네이버 예약 후 참여.",
     )
     controls += [title_field, memo_field]
@@ -757,7 +757,7 @@ def _build_campaign_editor(
         disabled=not (ai_est and ai_est["count"] and ai_est["model"] is not None),
     )
 
-    def _run_ai_images(scenes: "dict | None" = None) -> None:
+    def _run_ai_images(scenes: "dict | None" = None, look: "str | None" = None) -> None:
         ai_button.disabled = True
         ai_button.update()
         ai_spinner.visible = True
@@ -768,7 +768,7 @@ def _build_campaign_editor(
 
         def _work() -> None:
             try:
-                res = blog_images.generate(campaign_id, scenes=scenes)
+                res = blog_images.generate(campaign_id, scenes=scenes, look=look)
             except Exception as exc:  # noqa: BLE001
                 ai_status.value = f"❌ 실패: {exc}"
                 ai_status.color = "#B3261E"
@@ -801,25 +801,29 @@ def _build_campaign_editor(
         cur = repo.get_campaign(campaign_id) or {}
         est = blog_images.plan(cur)
         # 사진 자리마다 장면 설명을 보여 주고 고쳐 쓸 수 있게 한다(고친 자리는 쓴 그대로 그림).
-        fields = [ft.TextField(label=f"{n}번째 사진 자리", value=cap, dense=True, multiline=True, max_lines=3)
+        fields = [ft.TextField(label=f"{n}번째 사진 자리", value=cap, dense=True, multiline=True, max_lines=3, width=520)
                   for n, cap in enumerate(blog_images.slot_captions(cur), 1)]
+
+        look_dd = image_look.dropdown()
 
         def go(_e: ft.Event) -> None:
             originals = blog_images.slot_captions(repo.get_campaign(campaign_id) or {})
             scenes = {k: (f.value or "").strip() for k, f in enumerate(fields)
                       if (f.value or "").strip() and (f.value or "").strip() != (originals[k] if k < len(originals) else "")}
             page.pop_dialog()
-            _run_ai_images(scenes)
+            _run_ai_images(scenes, image_look.take(look_dd))
 
         page.show_dialog(ft.AlertDialog(
             modal=True, title=ft.Text("AI 이미지를 만들까요?"),
             content=ft.Column([
                 ft.Text(blog_images.describe(est) + "\n실행하면 사용 기록에 남고 비용이 발생할 수 있습니다. "
                         "사람 얼굴·글자는 그리지 않는 그림이며, 실제 현장 사진이 아닙니다."),
-                ft.Text("장면 설명 (고쳐 쓰면 그 자리는 쓴 그대로 그립니다 — 얼굴·글자 금지 규칙은 항상 붙습니다)",
+                look_dd,
+                ft.Text(image_look.NOTE, size=fs(11, scale), color=BRAND_COLORS["text_muted"]),
+                ft.Text("장면 설명 (고쳐 쓴 자리는 쓴 그대로 그리고, 그대로 둔 자리는 글 내용에 맞춰 새 장면을 정합니다)",
                         size=fs(11, scale), weight=ft.FontWeight.BOLD),
                 *fields,
-            ], tight=True, spacing=8, width=520, scroll=ft.ScrollMode.AUTO),
+            ], tight=True, spacing=8, width=520, height=(215 + 72 * len(fields)) * max(1.0, scale), scroll=ft.ScrollMode.AUTO),
             actions=[ft.TextButton("취소", on_click=lambda _e: page.pop_dialog()), ft.FilledButton("만들기", on_click=go)],
         ))
 
@@ -1024,17 +1028,24 @@ def _build_campaign_editor(
             on_generate(e)
             return
 
+        look_dd = image_look.dropdown()
+
         def pick(fill: bool) -> None:
+            if fill:
+                image_look.take(look_dd)    # 만들 때는 저장한 값을 쓴다(blog_images.generate)
             page.pop_dialog()
             on_generate(e, ai_fill=fill)
 
         page.show_dialog(ft.AlertDialog(
             modal=True, title=ft.Text("사진 없이 만들까요?"),
-            content=ft.Text("올린 사진이 없습니다. 그대로 만들면 본문에 '📷 사진 자리'(어떤 사진을 넣으면 좋은지) 표시가 남고, "
+            content=ft.Column([ft.Text("올린 사진이 없습니다. 그대로 만들면 본문에 '📷 사진 자리'(어떤 사진을 넣으면 좋은지) 표시가 남고, "
                             "나중에 사진을 올리거나 AI 이미지로 채울 수 있습니다.\n\n"
                             "• AI 이미지로 채우기: " + blog_images.describe_upfront(info)
                             + "\n  사람 얼굴·글자는 그리지 않는 그림이며 실제 현장 사진이 아닙니다.\n"
                             "• 현장 후기라면 실제 사진을 먼저 올리는 것을 권합니다(위 사진 영역)."),
+                look_dd,
+                ft.Text(image_look.NOTE, size=fs(11, scale), color=BRAND_COLORS["text_muted"]),
+            ], tight=True, spacing=8, width=520, height=290 * max(1.0, scale), scroll=ft.ScrollMode.AUTO),
             actions=[ft.TextButton("사진 먼저 올리기", on_click=lambda _e: page.pop_dialog()),
                      ft.OutlinedButton("사진 자리 안내만", on_click=lambda _e: pick(False)),
                      ft.FilledButton("AI 이미지로 채우기", on_click=lambda _e: pick(True))],
@@ -1218,7 +1229,13 @@ def _build_campaign_editor(
     else:
         controls = controls[:split] + [studio_row] + controls[split:]
     controls = notice_box + controls
-    return ft.Column(controls, spacing=10, scroll=ft.ScrollMode.AUTO, expand=True)
+    return _scroll_pane(controls, spacing=10)
+
+
+def _scroll_pane(controls: list, spacing: int) -> ft.Control:
+    """세로로 내려가는 칸 하나. 더 내려갈 수 있다는 것이 보이게 스크롤 막대를 늘 띄우고, 막대가 버튼을 덮지 않게 오른쪽을 비운다."""
+    return ft.Column([ft.Container(ft.Column(controls, spacing=spacing), padding=ft.Padding.only(right=16))],
+                     scroll=ft.ScrollMode.ALWAYS, expand=True)
 
 
 MEMO_HINT_KEY = "workbench_memo_hint_seen"
@@ -1290,16 +1307,20 @@ def _memo_panel(campaign: dict, body: ft.Control, scale: float, state: AppState 
 
 
 def _tab_view(tabs: list) -> ft.Control:
+    """탭 줄 + 고른 탭의 내용. 높이를 고정하지 않고 내용만큼 늘어나, 스크롤은 바깥 편집 화면 하나로만 한다
+    (예전에는 높이 560의 탭 안에서 따로 스크롤돼 커서가 본문 위에 있으면 화면이 내려가지 않았다)."""
+    panes = [ft.Container(content=tab, padding=10, visible=i == 0) for i, (_, tab) in enumerate(tabs)]
+    body = ft.Column(panes, spacing=0)
+
+    def on_change(e: ft.Event) -> None:
+        picked = int(e.data)
+        for i, pane in enumerate(panes):
+            pane.visible = i == picked
+        body.update()
+
     return ft.Tabs(
-        length=len(tabs),
-        height=560,
-        content=ft.Column(
-            expand=True,
-            controls=[
-                ft.TabBar(tabs=[ft.Tab(label=label) for label, _ in tabs]),
-                ft.TabBarView(expand=True, controls=[ft.Container(content=tab, padding=10) for _, tab in tabs]),
-            ],
-        ),
+        length=len(tabs), on_change=on_change,
+        content=ft.Column([ft.TabBar(tabs=[ft.Tab(label=label) for label, _ in tabs]), body], spacing=0),
     )
 
 
@@ -1310,7 +1331,7 @@ def _build_channel_tabs(page: ft.Page, campaign: dict, title_field: ft.TextField
     body_field = ft.TextField(
         label="본문",
         helper="[IMAGE: 경로] 줄을 옮기면 사진 위치가 바뀝니다 · **굵게** ==형광== ## 소제목 > 인용 --- 구분선을 직접 써도 됩니다",
-        value=campaign.get("content") or "", multiline=True, min_lines=10, max_lines=16, expand=True,
+        value=campaign.get("content") or "", multiline=True, min_lines=10, expand=True,
     )
     naver_tags_field = ft.TextField(label="발행 태그", value=" ".join(campaign.get("naver_hashtags") or []), expand=True)
     naver_status = ft.Text("", size=fs(12, scale), color="#1B6E3C")
@@ -1347,7 +1368,7 @@ def _build_channel_tabs(page: ft.Page, campaign: dict, title_field: ft.TextField
 
     revise_field = ft.TextField(
         label="수정 요청", hint_text="예: 도입부를 더 친근한 말투로 바꾸고, 가격 이야기는 빼주세요.",
-        multiline=True, min_lines=2, max_lines=4, expand=True,
+        multiline=True, min_lines=2, expand=True,
     )
     length_group = ft.RadioGroup(
         value="keep",
@@ -1437,8 +1458,8 @@ def _build_channel_tabs(page: ft.Page, campaign: dict, title_field: ft.TextField
         [
             ft.Text(f"제목 · {len(title_field.value)}자", size=fs(11, scale), color=BRAND_COLORS["text_muted"]),
             ft.Text(title_field.value or "(제목 없음)", size=fs(18, scale), weight=ft.FontWeight.BOLD),
-            body_field,
-            naver_tags_field,
+            ft.Row([body_field]),
+            ft.Row([naver_tags_field]),
             ft.Row([ft.FilledButton("본문 저장", on_click=on_save_naver), naver_status]),
             *collapsible("📋 복사해서 네이버에 직접 붙여넣기", ft.Column([
                 _copy_field("제목", title_field.value, page, scale),
@@ -1452,7 +1473,7 @@ def _build_channel_tabs(page: ft.Page, campaign: dict, title_field: ft.TextField
                 f"현재 {len(body_field.value)}자. 편집창 내용을 그대로 이어받아 고쳐 씁니다.",
                 size=fs(11, scale), color=BRAND_COLORS["text_muted"],
             ),
-            revise_field,
+            ft.Row([revise_field]),
             length_group,
             ft.Row([revise_button, save_rule_button], spacing=8, wrap=True),
             save_rule_status,
@@ -1464,13 +1485,13 @@ def _build_channel_tabs(page: ft.Page, campaign: dict, title_field: ft.TextField
             ft.Text("요청 없이 눌러도 맞춤법·오탈자 교정은 항상 실행됩니다.", size=fs(10, scale), color=BRAND_COLORS["text_muted"]),
             ft.Row([revise_spinner, revise_status], spacing=8),
         ],
-        spacing=8, scroll=ft.ScrollMode.AUTO,
+        spacing=8,
     )
 
     # --- 인스타그램 --------------------------------------------------------
     ig_caption_field = ft.TextField(
         label="캡션 (첫 125자가 '더보기' 앞에 노출됩니다)",
-        value=campaign.get("instagram_caption") or "", multiline=True, min_lines=8, max_lines=14, expand=True,
+        value=campaign.get("instagram_caption") or "", multiline=True, min_lines=8, expand=True,
     )
     ig_tags_field = ft.TextField(label="해시태그", value=" ".join(campaign.get("instagram_hashtags") or []), expand=True)
     ig_status = ft.Text("", size=fs(12, scale), color="#1B6E3C")
@@ -1491,9 +1512,9 @@ def _build_channel_tabs(page: ft.Page, campaign: dict, title_field: ft.TextField
 
     ig_tab = ft.Column(
         [
-            ig_caption_field,
+            ft.Row([ig_caption_field]),
             ft.Text(f"현재 {len(ig_caption_field.value)}자 — 훅은 앞 125자 안에 들어가야 합니다.", size=fs(11, scale), color=BRAND_COLORS["text_muted"]),
-            ig_tags_field,
+            ft.Row([ig_tags_field]),
             ft.Row([ft.FilledButton("캡션 저장", on_click=on_save_ig), ig_status]),
             *collapsible("📋 복사해서 인스타그램에 직접 붙여넣기", ft.Column([
                 _copy_field("캡션", ig_caption_field.value, page, scale),
@@ -1501,7 +1522,7 @@ def _build_channel_tabs(page: ft.Page, campaign: dict, title_field: ft.TextField
                 _copy_field("캡션 + 해시태그 (한 번에)", f"{ig_caption_field.value}\n\n{ig_tags_field.value}".strip(), page, scale),
             ], spacing=8)),
         ],
-        spacing=8, scroll=ft.ScrollMode.AUTO,
+        spacing=8,
     )
 
     # --- 쇼츠 --------------------------------------------------------
@@ -1523,7 +1544,7 @@ def _build_channel_tabs(page: ft.Page, campaign: dict, title_field: ft.TextField
             copy_children.append(_copy_field("해시태그", " ".join(script["hashtags"]), page, scale))
         shorts_tab = ft.Column(
             scene_controls + collapsible("📋 복사해서 영상 편집기에 붙여넣기", ft.Column(copy_children, spacing=8)),
-            spacing=8, scroll=ft.ScrollMode.AUTO,
+            spacing=8,
         )
     else:
         shorts_tab = ft.Text("쇼츠 구성안이 아직 없습니다.", size=fs(12, scale), color=BRAND_COLORS["text_muted"])

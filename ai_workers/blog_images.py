@@ -14,7 +14,7 @@ import random
 from typing import Any, Callable, Dict, Optional
 
 from ai_workers import formatting
-from cards import image_variety, images
+from cards import image_planner, image_variety, images
 from core import repo, storage
 
 MAX_IMAGES = 4
@@ -64,11 +64,13 @@ def describe(est: Dict[str, Any]) -> str:
     return f"AI 이미지 {est['count']}장{more} · 모델 {name} · 예상 ${est['total_usd']:.3f} (장당 {est.get('size', '1K')} ${est['per_image']:g})"
 
 
-def build_prompt(caption: str, slot_index: int = 0, variation: Optional[image_variety.Variation] = None) -> str:
-    """사진 자리 설명 + 장소·빛·시점(장마다 다르게). `slot_index`는 예전 호출과의 호환용."""
+def build_prompt(caption: str, slot_index: int = 0, variation: Optional[image_variety.Variation] = None,
+                 look: Optional[image_variety.Look] = None) -> str:
+    """기획한 장면이 없을 때: 사진 자리 설명 + 장소·시점(장마다 다르게, 설명과 부딪히면 뺌). `slot_index`는 예전 호출과의 호환용."""
     scene = (caption or "").strip() or "차분하고 따뜻한 분위기의 장면"
     variation = variation or image_variety.Picker().next()
-    return image_variety.compose(scene, variation, images.DEFAULT_STYLE, images.SAFETY_RULE)
+    return image_variety.compose(scene, image_variety.fit(scene, variation, keep_light=look is None),
+                                 look.prompt() if look else images.DEFAULT_STYLE, images.SAFETY_RULE)
 
 
 def caption_for(hint_caption: str) -> str:
@@ -84,9 +86,12 @@ def slot_captions(campaign: Dict[str, Any]) -> list:
 
 
 def generate(campaign_id: str, generate_fn: Optional[images.GenerateFn] = None, progress: Progress = None,
-             rng: Optional[random.Random] = None, scenes: Optional[Dict[int, str]] = None) -> Dict[str, Any]:
+             rng: Optional[random.Random] = None, scenes: Optional[Dict[int, str]] = None,
+             look: Optional[str] = None, ask: Optional[Callable[[str, str, int], str]] = None) -> Dict[str, Any]:
     """사진 자리에 AI 이미지를 만들어 넣고 글에 저장합니다. 반환: {"made": n, "failed": [(번호, 오류)]}.
-    `scenes`: {자리 순서(0부터): 사용자가 직접 쓴 장면 설명} — 그 자리는 자동 장소·빛·시점 없이 쓴 그대로(안전 규칙은 붙임)."""
+    `scenes`: {자리 순서(0부터): 사용자가 직접 쓴 장면 설명} — 그 자리는 쓴 그대로(안전 규칙은 붙임).
+    나머지 자리는 글 내용으로 장면을 한꺼번에 기획하고(cards/image_planner.py), 사진 설명도 실제로 그린 장면으로 바꿉니다.
+    `look`: 그림 느낌(image_variety.look_choices의 키, 비우면 마지막에 고른 값). 스타일은 글마다 하나, 색감은 장마다 다르게."""
     scenes = {int(k): v.strip() for k, v in (scenes or {}).items() if (v or "").strip()}
     campaign = repo.get_campaign(campaign_id) or {}
     est = plan(campaign)
@@ -104,17 +109,38 @@ def generate(campaign_id: str, generate_fn: Optional[images.GenerateFn] = None, 
     slots = formatting.open_photo_hints(campaign.get("content") or "", campaign.get("content_format"))[:est["count"]]
     made_paths = []
     captions = []
-    # 최근에 만든 AI 그림의 장소·빛·시점은 피하고, 이번 글의 사진 자리끼리도 겹치지 않게 고른다.
-    picker = image_variety.Picker(rng=rng, avoid=images.recent_ai_prompts())
+    # 최근에 만든 AI 그림과 겹치지 않게: 스타일은 직전 글과 번갈고, 색감·장면은 장마다 다르게.
+    rng = rng or random.Random()
+    recent = images.recent_ai_prompts(16)
+    picker = image_variety.Picker(rng=rng, avoid=recent[:8])
+    style = image_variety.pick_style(image_variety.saved_choice() if look is None else look, recent, rng)
+    looks = [image_variety.Look(style, p) for p in image_variety.pick_palettes(len(slots), recent, rng)]
     with repo.usage_scope(campaign_id):
+        auto = [k for k in range(len(slots)) if k not in scenes]
+        if auto and progress:
+            progress("그림 장면을 정하는 중…")
+        kit = repo.get_brand_kit(campaign["brand_kit_id"]) if campaign.get("brand_kit_id") else None
+        got = image_planner.plan("\n".join(t for k, t in formatting.paragraphs(campaign.get("content") or "") if k == "text"),
+                                 [image_planner.Spot(slots[k].get("caption") or "") for k in auto], [looks[k] for k in auto],
+                                 recent, rng, blacklist=(kit or {}).get("blacklist_map"), ask=ask)
+        planned = {auto[i]: v for i, v in got.items()}
         for n, hint in enumerate(slots, 1):
             if progress:
                 progress(f"AI 이미지 만드는 중… ({n}/{len(slots)})")
-            own = scenes.get(n - 1)
+            own, scene, mood = scenes.get(n - 1), planned.get(n - 1), looks[n - 1]
+            caption = (hint.get("caption") or "").strip()
             try:
                 variation = picker.next()
-                prompt = (image_variety.compose_custom(own, images.DEFAULT_STYLE, images.SAFETY_RULE) if own
-                          else build_prompt(hint.get("caption", ""), variation=variation))
+                if own:
+                    prompt = image_variety.compose_custom(own, mood.prompt(own), images.SAFETY_RULE)
+                    desc = image_variety.custom_summary(own, mood)
+                elif scene:
+                    prompt = image_variety.compose(scene.scene, None, mood.prompt(), images.SAFETY_RULE)
+                    desc = image_variety.summary(scene.caption, None, mood)
+                    caption = scene.caption
+                else:
+                    prompt = build_prompt(caption, variation=variation, look=mood)
+                    desc = image_variety.summary(caption, image_variety.fit(caption, variation, keep_light=False), mood)
                 data, ext, usage = generate_fn(model["model_id"], prompt, ASPECT)
             except Exception as exc:  # noqa: BLE001
                 result["failed"].append((n, f"{type(exc).__name__}: {str(exc)[:120]}"))
@@ -126,12 +152,12 @@ def generate(campaign_id: str, generate_fn: Optional[images.GenerateFn] = None, 
                     source="ai",
                     category="블로그",
                     tags=["블로그", "AI"],
-                    prompt=(image_variety.custom_summary(own) if own else image_variety.summary(hint.get("caption") or "", variation))[:240],
+                    prompt=desc[:400],
                     model_id=model["model_id"],
                     cost_usd=est["per_image"],
                 )
             )
-            captions.append(caption_for(own[:80] if own else hint.get("caption", "")))
+            captions.append(caption_for(own[:80] if own else caption))
             repo.log_usage("image", vendor=model["vendor"], model=model["model_id"], image_count=1,
                            est_input_tokens=int(usage.get("in", 0)), est_output_tokens=int(usage.get("out", 0)), note="blog-image",
                            image_size=est.get("size", "1K"))

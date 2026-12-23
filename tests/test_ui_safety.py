@@ -81,6 +81,42 @@ def test_workbench_trash_icon_asks_first(camps):
     assert page.dialogs and repo.get_campaign(b["id"]) is not None
 
 
+def test_workbench_has_one_scroll_per_column(camps):
+    """스크롤 안에 또 스크롤이 있으면 커서가 안쪽에 있을 때 화면이 내려가지 않는다 — 왼쪽·오른쪽에 하나씩만."""
+    from flet_app.views import workbench_view
+    a, b = camps
+    repo.update_campaign(b["id"], content="긴 본문입니다.\n\n" * 80, instagram_caption="캡션\n" * 40)
+
+    def depth(control, above=0):
+        found = []
+        here = above + (1 if getattr(control, "scroll", None) and isinstance(control, ft.Column) else 0)
+        if isinstance(control, ft.TextField) and control.multiline and control.max_lines:
+            found.append(f"안에서 스크롤되는 입력 칸: {control.label}")
+        if here > 1:
+            found.append("겹친 스크롤")
+        for attr in ("content", "controls"):
+            child = getattr(control, attr, None)
+            for c in (child if isinstance(child, list) else [child]):
+                if isinstance(c, ft.BaseControl):
+                    found += depth(c, here)
+        return found
+
+    for post in (a, b):         # 만들기 전(메모 화면) / 글을 쓴 뒤
+        root = workbench_view.build(RecPage(), AppState(pending_workbench_campaign_id=post["id"]))
+        assert sum(1 for c in _all(root) if isinstance(c, ft.Column) and c.scroll) == 2
+        assert depth(root) == []
+
+
+def test_workbench_tabs_switch_content(camps):
+    from types import SimpleNamespace
+    from flet_app.views import workbench_view
+    tabs = workbench_view._tab_view([("하나", ft.Text("1")), ("둘", ft.Text("2"))])
+    panes = tabs.content.controls[1]
+    object.__setattr__(panes, "update", lambda: None)
+    tabs.on_change(SimpleNamespace(data="1"))
+    assert [p.visible for p in panes.controls] == [False, True]
+
+
 def test_screens_share_the_current_post(camps):
     from flet_app.views import workbench_view
     a, b = camps

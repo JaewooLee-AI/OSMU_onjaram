@@ -139,10 +139,6 @@ def render(campaign: dict, username: str = "") -> ft.Control:
     ))
 
     return ft.Container(
-        width=390, height=780, bgcolor=ft.Colors.WHITE, border=ft.Border.all(1, "#DBDBDB"),
-        content=ft.Column(body, spacing=0, scroll=ft.ScrollMode.AUTO),
+        width=390, bgcolor=ft.Colors.WHITE, border=ft.Border.all(1, "#DBDBDB"),
+        content=ft.Column(body, spacing=0),
     )
-
-
-def height() -> int:
-    return 830

@@ -198,13 +198,8 @@ def render(campaign: dict, is_mobile: bool = False, blog_name: str = "공식 블
     width = MOBILE_WIDTH if is_mobile else PC_WIDTH
     return ft.Container(
         width=width,
-        height=780 if is_mobile else 1000,
         bgcolor=ft.Colors.WHITE,
         border=ft.Border.all(1, "#E2E8F0"),
         padding=ft.Padding.symmetric(horizontal=20 if is_mobile else 56, vertical=28 if is_mobile else 40),
-        content=ft.Column(controls, spacing=16, scroll=ft.ScrollMode.AUTO),
+        content=ft.Column(controls, spacing=16),      # 높이·스크롤은 두지 않는다 — 바깥 화면 하나로만 스크롤
     )
-
-
-def height(is_mobile: bool = False) -> int:
-    return 830 if is_mobile else 1090

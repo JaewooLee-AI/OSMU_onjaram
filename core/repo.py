@@ -946,12 +946,26 @@ def recent_campaigns(limit: int = 15, include: Optional[str] = None) -> List[Dic
     return out
 
 
+# 이만큼 손대지 않은 진행 중 글은 '멈춘 글'로 본다(대시보드 안내·보관함 필터).
+STALE_DAYS = 14
+_STALE_SQL = "(status not in ('published', 'failed') and updated_at < datetime('now', ?))"
+
+
+def stale_campaign_counts(days: int = STALE_DAYS) -> Dict[str, int]:
+    """`days`일 넘게 손대지 않은 글의 상태별 수(게시 완료·실패·보관한 글은 뺀다)."""
+    with get_conn() as conn:
+        rows = conn.execute(f"select status, count(*) as n from campaigns where archived = 0 and {_STALE_SQL} group by status",
+                            (f"-{int(days)} days",)).fetchall()
+    return {r["status"]: r["n"] for r in rows}
+
+
 def search_campaigns(query: str = "", status: str = "", archived: str = "no", kit: str = "", label: str = "",
-                     has: str = "", sort: str = "new", limit: int = 20, offset: int = 0):
+                     has: str = "", sort: str = "new", limit: int = 20, offset: int = 0, stale: bool = False):
     """보관함 목록. 반환: (글 목록, 조건에 맞는 전체 개수).
 
-    status: ''(전체) | active(작업 중) | draft | published | failed · archived: no(보관 안 한 것) | yes(보관한 것) | all ·
-    kit: 브랜드 킷 이름 · label: 라벨 · has: cards | shorts | blog · sort: new | old | published | title"""
+    status: ''(전체) | awaiting(소재 대기) | processing(대기열 포함) | draft | ready(게시 대기) | published | failed · archived: no(보관 안 한 것) | yes(보관한 것) | all ·
+    kit: 브랜드 킷 이름 · label: 라벨 · has: cards | shorts | blog · sort: new | old | touched(손댄 지 오래된 순) | published | title ·
+    stale: STALE_DAYS일 넘게 손대지 않은 진행 중 글만"""
     clauses, params = [], []
     if archived == "no":
         clauses.append("archived = 0")
@@ -961,11 +975,14 @@ def search_campaigns(query: str = "", status: str = "", archived: str = "no", ki
         like = f"%{query.strip()}%"
         clauses.append("(title like ? or memo like ? or content like ? or source_title like ?)")
         params += [like] * 4
-    groups = {"active": ("awaiting_media", "queued", "processing", "ready_to_publish"), "draft": ("draft",),
-              "published": ("published",), "failed": ("failed",)}
+    groups = {"awaiting": ("awaiting_media",), "processing": ("queued", "processing"), "draft": ("draft",),
+              "ready": ("ready_to_publish",), "published": ("published",), "failed": ("failed",)}
     if status in groups:
         clauses.append("status in (%s)" % ", ".join("?" * len(groups[status])))
         params += list(groups[status])
+    if stale:
+        clauses.append(_STALE_SQL)
+        params.append(f"-{STALE_DAYS} days")
     if kit:
         clauses.append("brand_kit_name = ?")
         params.append(kit)
@@ -979,7 +996,7 @@ def search_campaigns(query: str = "", status: str = "", archived: str = "no", ki
     elif has == "blog":
         clauses.append("content is not null and content != ''")
     where = (" where " + " and ".join(clauses)) if clauses else ""
-    order = {"new": "created_at desc", "old": "created_at asc", "published": "published_at desc, created_at desc",
+    order = {"new": "created_at desc", "old": "created_at asc", "touched": "updated_at asc", "published": "published_at desc, created_at desc",
              "title": "title collate nocase asc"}.get(sort, "created_at desc")
     with get_conn() as conn:
         total = conn.execute(f"select count(*) from campaigns{where}", tuple(params)).fetchone()[0]

@@ -30,10 +30,12 @@ from flet_app.theme import (
 )
 
 PAGE_SIZE = 20
-_STATUS_OPTIONS = {"": "전체", "active": "작업 중", "draft": "초안 완료", "published": "게시 완료", "failed": "실패"}
+_STATUS_OPTIONS = {"": "전체", "awaiting": "소재 대기", "processing": "생성 중", "draft": "초안 완료", "ready": "게시 대기",
+                   "published": "게시 완료", "failed": "실패"}
 _ARCHIVE_OPTIONS = {"no": "보관 안 한 글", "yes": "보관한 글", "all": "전체"}
 _HAS_OPTIONS = {"": "내용 전체", "blog": "블로그 있음", "cards": "카드 있음", "shorts": "쇼츠 영상 있음"}
-_SORT_OPTIONS = {"new": "최근 만든 순", "old": "오래된 순", "published": "게시한 순", "title": "제목 순"}
+_SORT_OPTIONS = {"new": "최근 만든 순", "old": "오래된 순", "touched": "오래 멈춘 순",
+                 "published": "게시한 순", "title": "제목 순"}
 
 
 def _mb(n: int) -> str:
@@ -42,7 +44,9 @@ def _mb(n: int) -> str:
 
 def build(page: ft.Page, state: AppState) -> ft.Control:
     scale = state.font_scale
-    f = {"query": "", "status": "", "archived": "no", "kit": "", "label": "", "has": "", "sort": "new", "page": 0}
+    f = {"query": "", "status": "", "archived": "no", "kit": "", "label": "", "has": "", "sort": "new", "page": 0, "stale": False}
+    preset, state.library_filter = state.library_filter, None      # 대시보드 등에서 걸러진 상태로 연 경우
+    f.update({k: v for k, v in (preset or {}).items() if k in f})
     list_box = ft.Column(spacing=6)
     pager = ft.Row(alignment=ft.MainAxisAlignment.CENTER, spacing=8)
     summary = ft.Text("", size=fs(12, scale), color=BRAND_COLORS["text_muted"])
@@ -160,6 +164,8 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
         meta = f"{(c.get('created_at') or '')[:16]}" + (f" · {c['brand_kit_name']}" if c.get("brand_kit_name") else "")
         if c.get("published_at"):
             meta += f" · 게시 {c['published_at'][:10]}"
+        if f["stale"] or f["sort"] == "touched":
+            meta += f" · 마지막 작업 {(c.get('updated_at') or '')[:10]}"
         has_blog = bool((c.get("content") or "").strip())
         chips = [
             status_chip(c["status"], scale),
@@ -210,7 +216,7 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
 
     def reload(message: str | None = None, ok: bool = True) -> None:
         rows, total = repo.search_campaigns(f["query"], f["status"], f["archived"], f["kit"], f["label"], f["has"], f["sort"],
-                                            PAGE_SIZE, f["page"] * PAGE_SIZE)
+                                            PAGE_SIZE, f["page"] * PAGE_SIZE, stale=f["stale"])
         pages = max(1, math.ceil(total / PAGE_SIZE))
         if f["page"] >= pages:            # 필터로 줄어든 뒤 쪽 번호가 넘치면 마지막 쪽으로
             f["page"] = pages - 1
@@ -258,27 +264,40 @@ def build(page: ft.Page, state: AppState) -> ft.Control:
 
     status_chip_row = ft.Row(spacing=6, wrap=True)
 
+    def pick(**values) -> None:
+        f.update(values, page=0)
+        if f["status"] in ("published", "failed"):      # 끝난 글에는 '멈춘 글'이 없다
+            f["stale"] = False
+        render_status_chips()
+        _u(status_chip_row)
+        reload()
+
+    def chip(label: str, active: bool, on_click) -> ft.Control:
+        return ft.Container(
+            content=ft.Text(
+                label,
+                size=fs(11, scale),
+                font_family=FONT_SEMIBOLD if active else FONT_MEDIUM,
+                color=ft.Colors.WHITE if active else BRAND_COLORS["text"],
+            ),
+            bgcolor=BRAND_COLORS["primary"] if active else SURFACE["card"],
+            border=ft.Border.all(1, BRAND_COLORS["primary"] if active else SURFACE["border"]),
+            border_radius=18,
+            padding=ft.Padding.symmetric(horizontal=12, vertical=5),
+            ink=True,
+            on_click=on_click,
+        )
+
+    def toggle_stale(e: ft.Event) -> None:
+        on = not f["stale"]
+        pick(stale=on, **({"status": ""} if on and f["status"] in ("published", "failed") else {}))
+
     def render_status_chips() -> None:
-        controls = []
-        for k, label in _STATUS_OPTIONS.items():
-            active = f["status"] == k
-            controls.append(
-                ft.Container(
-                    content=ft.Text(
-                        label,
-                        size=fs(11, scale),
-                        font_family=FONT_SEMIBOLD if active else FONT_MEDIUM,
-                        color=ft.Colors.WHITE if active else BRAND_COLORS["text"],
-                    ),
-                    bgcolor=BRAND_COLORS["primary"] if active else SURFACE["card"],
-                    border=ft.Border.all(1, BRAND_COLORS["primary"] if active else SURFACE["border"]),
-                    border_radius=18,
-                    padding=ft.Padding.symmetric(horizontal=12, vertical=5),
-                    ink=True,
-                    on_click=lambda e, key=k: (f.update({"status": key, "page": 0}), render_status_chips(), _u(status_chip_row), reload()),
-                )
-            )
-        status_chip_row.controls = controls
+        status_chip_row.controls = [
+            *[chip(label, f["status"] == k, lambda e, key=k: pick(status=key)) for k, label in _STATUS_OPTIONS.items()],
+            ft.Container(width=1, height=18, bgcolor=SURFACE["border"]),
+            chip(f"{repo.STALE_DAYS}일 넘게 멈춘 글", f["stale"], toggle_stale),
+        ]
 
     render_status_chips()
 

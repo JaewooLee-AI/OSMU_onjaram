@@ -85,7 +85,8 @@ def test_user_written_scene_is_used_as_is_without_variation_axes(monkeypatch):
     prompts = []
     blog_images.generate(cid, generate_fn=lambda m, p, a: (prompts.append(p), (_png(), ".png", {}))[1],
                          scenes={1: "바닷가 노을 아래 빈 벤치"})
-    assert "Setting:" in prompts[0] and "Setting:" not in prompts[1]
+    assert "Camera:" in prompts[0] and "Camera:" not in prompts[1]
+    assert "Setting:" not in prompts[0]                 # 설명에 이미 장소(창가)가 있으면 무작위 장소를 붙이지 않음
     assert "바닷가 노을 아래 빈 벤치" in prompts[1] and "NO TEXT" in prompts[1] and "written by the user" in prompts[1]
     caps = [i["caption"] for i in repo.get_campaign(cid)["content_format"]["items"] if i["type"] == "photo_caption"]
     assert caps == ["따뜻한 햇살이 드는 창가 (AI로 만든 이미지)", "바닷가 노을 아래 빈 벤치 (AI로 만든 이미지)"]

@@ -62,6 +62,8 @@ class ShortsRendererService:
     WIDTH = 1080
     HEIGHT = 1920
     FPS = 30
+    stop = None         # 취소 확인 함수(참을 돌려주면 ffmpeg_tools.Cancelled로 멈춤) — 미리보기만 씀
+    PARALLEL = 1        # 장면 조각을 동시에 몇 개까지 만들지 — 완성본은 1(차례로), 움직이는 미리보기는 더 크게
     SECTION_LABELS = {"hook": "오프닝", "body": "핵심 포인트", "conclusion": "마무리"}
 
     def __init__(self, export_dir: str = None):
@@ -167,6 +169,7 @@ class ShortsRendererService:
             await progress(0.1, "씬별 한국어 내레이션 음성 합성 중...")
             timeline, total = await self._synthesize_scenes(scenes, work_dir, audio_path, storyboard.tone_and_manner or "", min_durs,
                                                             max_pad=max_pad, end_hold=END_HOLD)
+            self.last_timeline = [(it["start"], it["end"]) for it in timeline]      # 장면마다 (시작, 끝) 초 — 미리보기가 장면 화면을 뽑을 때 씀
             if typo and getattr(self, "_padded", 0.0) > 0.4:
                 self.last_notes.append(f"화면 글자를 읽을 시간을 위해 장면을 모두 {self._padded:.1f}초 늘렸습니다.")
 
@@ -212,6 +215,20 @@ class ShortsRendererService:
                 auto_media = shorts_ed.auto_video_media(storyboard, [it["end"] - it["start"] for it in timeline], explicit, speed)
                 if abs(speed - 1.0) > 0.001:
                     self.last_notes.append(f"동영상을 {speed:g}배 속도로 재생했습니다.")
+            gate, jobs, made = asyncio.Semaphore(max(1, self.PARALLEL)), [], [0]
+
+            async def run_segment(coro) -> None:
+                """조각 만들기: PARALLEL이 1이면 끝날 때까지 기다리고, 크면 맡겨 두고 다음 장면으로(이어 붙이기 전에 모두 기다림)."""
+                async def limited():
+                    async with gate:
+                        await coro
+                    made[0] += 1
+                    await progress(0.5 + 0.3 * made[0] / len(timeline), f"장면 만드는 중... ({made[0]}/{len(timeline)})")
+                if self.PARALLEL <= 1:
+                    await limited()
+                else:
+                    jobs.append(asyncio.create_task(limited()))
+
             listing, last, moved = [], None, 0
             seg_frames: List[Tuple[str, int]] = []
             n_scenes = len(timeline)
@@ -252,24 +269,8 @@ class ShortsRendererService:
                     kw = dict(series=(getattr(storyboard.brand_elements, "series_label", "") or "").strip(),
                               page=f"{n + 1:02d} / {n_scenes:02d}", last=(n == n_scenes - 1), animated=self.options.text_motion != "none",
                               progress=(item["start"] / max(0.1, total), item["end"] / max(0.1, total)), motion=kind,
-                              logo=self._logo() if n == 0 else "")      # 회사 로고는 첫 장면(칩 옆)과 상담 안내 장면만
-                    pal = shorts_ed.full_palette(design)
-                    try:
-                        res = await asyncio.to_thread(shorts_typo.render_segment, seg, content, pal, m_use, n_frames, **kw)
-                        if m_use is not None and res["arrangement"] == "none":     # 크기를 읽지 못한 미디어(깨진 파일 등)
-                            self.last_warnings.append(f"{n + 1}번째 장면의 사진·동영상을 읽지 못해 글자만으로 만들었습니다.")
-                    except Exception as ex:  # noqa: BLE001 — 영상을 못 읽으면 그 영상의 한 장면(정지 사진)으로, 그래도 안 되면 미디어 없이
-                        logging.getLogger(__name__).warning(f"글자 중심 장면 실패: {ex}")
-                        still = None
-                        if m_use is not None and m_use.kind == "video":
-                            raw = await asyncio.to_thread(ffmpeg_tools.extract_frame, m_use.paths[0], m_use.clip_start)
-                            if raw:
-                                still = os.path.join(work_dir, f"tstill_{n:02d}.png")
-                                with open(still, "wb") as f:
-                                    f.write(raw)
-                        fallback = shorts_ed.SceneMedia("image", [still]) if still else None
-                        await asyncio.to_thread(shorts_typo.render_segment, seg, content, pal, fallback, n_frames, **kw)
-                        self.last_warnings.append(f"{n + 1}번째 장면의 동영상을 읽지 못해 " + ("그 영상의 한 장면(정지 사진)으로" if still else "글자만으로") + " 만들었습니다.")
+                              logo=self._logo() if n == 0 else "", fps=fps, stop=self.stop)      # 회사 로고는 첫 장면(칩 옆)과 상담 안내 장면만
+                    await run_segment(self._typo_segment(seg, content, shorts_ed.full_palette(design), m_use, n_frames, n, work_dir, kw))
                     shown_cards.add(idx)
                     moved += 1
                     seg_frames.append((seg, n_frames))
@@ -338,11 +339,12 @@ class ShortsRendererService:
                     else:
                         kind = motion
                     seg = os.path.join(work_dir, f"seg_{n:02d}.mp4")
-                    await self._ed_scene_segment(path, regions, scene, media, kind, n_frames, lead / fps, item["speech"],
-                                                 seg, work_dir, f"{n:02d}", already_shown=(idx in shown_cards) or not text_motion,
-                                                 slide=storyboard.card_slides[idx], stat_frames=stat_frames,
-                                                 pauses=await asyncio.to_thread(shorts_ed.detect_pauses, item.get("audio") or ""),
-                                                 progress=(item["start"] / max(0.1, total), item["end"] / max(0.1, total)))
+                    await run_segment(self._ed_scene_segment(
+                        path, regions, scene, media, kind, n_frames, lead / fps, item["speech"],
+                        seg, work_dir, f"{n:02d}", already_shown=(idx in shown_cards) or not text_motion,
+                        slide=storyboard.card_slides[idx], stat_frames=stat_frames,
+                        pauses=await asyncio.to_thread(shorts_ed.detect_pauses, item.get("audio") or ""),
+                        progress=(item["start"] / max(0.1, total), item["end"] / max(0.1, total))))
                     shown_cards.add(idx)
                     moved += 1 if (media is not None and (motion != "none" or media.moves_by_itself)) else 0
                     seg_frames.append((seg, n_frames))
@@ -383,6 +385,10 @@ class ShortsRendererService:
                     seg_frames.append((seg, n_frames))
                 listing.append((path, dur))
                 last = path
+            if jobs:
+                failed = [x for x in await asyncio.gather(*jobs, return_exceptions=True) if isinstance(x, BaseException)]
+                if failed:
+                    raise failed[0]
             if motion != "none" and not moved and (ed_native or not card_mode):
                 self.last_warnings.append("사진이 들어간 장면이 없어 움직임을 적용하지 못했습니다(카드에 사진을 넣으면 가운데 사진이 움직입니다).")
             video_in = None
@@ -415,6 +421,25 @@ class ShortsRendererService:
             shutil.rmtree(work_dir, ignore_errors=True)
         await progress(1.0, "쇼츠 렌더링 완료!")
         return output_mp4
+
+    async def _typo_segment(self, seg: str, content, pal: dict, m_use, n_frames: int, n: int, work_dir: str, kw: dict) -> None:
+        """글자 중심 장면 하나. 영상을 못 읽으면 그 영상의 한 장면(정지 사진)으로, 그래도 안 되면 미디어 없이 만들고 경고."""
+        try:
+            res = await asyncio.to_thread(shorts_typo.render_segment, seg, content, pal, m_use, n_frames, **kw)
+            if m_use is not None and res["arrangement"] == "none":     # 크기를 읽지 못한 미디어(깨진 파일 등)
+                self.last_warnings.append(f"{n + 1}번째 장면의 사진·동영상을 읽지 못해 글자만으로 만들었습니다.")
+        except Exception as ex:  # noqa: BLE001
+            logging.getLogger(__name__).warning(f"글자 중심 장면 실패: {ex}")
+            still = None
+            if m_use is not None and m_use.kind == "video":
+                raw = await asyncio.to_thread(ffmpeg_tools.extract_frame, m_use.paths[0], m_use.clip_start)
+                if raw:
+                    still = os.path.join(work_dir, f"tstill_{n:02d}.png")
+                    with open(still, "wb") as f:
+                        f.write(raw)
+            fallback = shorts_ed.SceneMedia("image", [still]) if still else None
+            await asyncio.to_thread(shorts_typo.render_segment, seg, content, pal, fallback, n_frames, **kw)
+            self.last_warnings.append(f"{n + 1}번째 장면의 동영상을 읽지 못해 " + ("그 영상의 한 장면(정지 사진)으로" if still else "글자만으로") + " 만들었습니다.")
 
     # 확대·축소와 좌우상하 이동을 섞은 "다이나믹" 동작. (시작 확대, 끝 확대, 시작 x, 끝 x, 시작 y, 끝 y) — x·y는 0~1(가장자리~가장자리)
     DYNAMIC_MOTIONS = [
@@ -1933,9 +1958,23 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     # 5. 최종 인코딩
     # ------------------------------------------------------------------
     async def _run(self, cmd: List[str], error_message: str) -> None:
+        if self.stop is not None and self.stop():
+            raise ffmpeg_tools.Cancelled
         proc = await asyncio.create_subprocess_exec(*cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                                     **ffmpeg_tools.no_window())
-        _, stderr = await proc.communicate()
+        talk = asyncio.ensure_future(proc.communicate())
+        try:
+            while not (await asyncio.wait({talk}, timeout=0.1 if self.stop is not None else None))[0]:
+                if self.stop():
+                    raise ffmpeg_tools.Cancelled
+            _, stderr = talk.result()
+        finally:
+            if proc.returncode is None:       # 취소·오류로 빠져나감: FFmpeg를 남겨 두지 않는다
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                await asyncio.wait({talk}, timeout=5)
         if proc.returncode != 0:
             tail = stderr.decode(errors="ignore").strip().splitlines()[-3:]
             raise RuntimeError(f"{error_message}: {' | '.join(tail)}")
