@@ -17,7 +17,11 @@ def b64_src(path: str, width: int) -> Optional[str]:
     """그림 파일 → `width`px로 줄인 JPEG의 base64. 읽을 수 없으면 None(HEIC 등 Pillow가 못 여는 형식)."""
     try:
         with Image.open(path) as im:
-            im = ImageOps.exif_transpose(im).convert("RGB")
+            im = ImageOps.exif_transpose(im)
+            if im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info:  # 투명한 곳은 검정이 아니라 흰색으로
+                im = im.convert("RGBA")
+                im = Image.alpha_composite(Image.new("RGBA", im.size, "white"), im)
+            im = im.convert("RGB")
             if im.width > width:
                 im = im.resize((width, max(1, int(im.height * width / im.width))))
             buf = io.BytesIO()

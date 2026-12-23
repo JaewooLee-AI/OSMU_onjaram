@@ -734,3 +734,17 @@ def test_workbench_memo_panel_shows_memo_and_remembers_open_state():
     again = wv._memo_panel(c, ft.Text("본문"), 1.0, state)          # 저장 뒤 다시 그려도 펼친 채, 안내는 다시 안 나옴
     _, hint2, box2 = again.content.controls
     assert box2.visible is True and hint2.visible is False
+
+
+def test_transparent_logo_thumbnail_is_white_not_black(tmp_path):
+    """투명 PNG 로고의 작은 그림: 투명한 곳이 검게 나오지 않고 흰색이어야 한다."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    from flet_app.image_src import b64_src
+    p = tmp_path / "logo.png"
+    Image.new("RGBA", (200, 200), (0, 0, 0, 0)).save(p)
+    im = Image.open(io.BytesIO(base64.b64decode(b64_src(str(p), 100))))
+    assert min(im.getpixel((5, 5))) > 240

@@ -83,7 +83,7 @@ repo.update_campaign(
 b = repo.insert_campaign(source_type="manual", status="awaiting_media", memo="학부모 대상 '아이 마음 읽기' 교육 안내")
 repo.update_campaign(
     b["id"], brand_kit_id=b2b, status="ready_to_publish", title="[온자람 소식] 학부모 '아이 마음 읽기' 교육 안내",
-    content="안녕하세요, 마음성장파트너 주식회사 온자람입니다.\n\n아이의 마음을 읽는 대화법을 함께 배우는 교육을 안내합니다.\n\n## 1. 이런 분께 권해요\n아이와 대화가 자꾸 끊긴다고 느끼는 보호자\n\n## 2. 신청 방법\n전화 또는 네이버 예약으로 신청해 주세요.\n",
+    content="안녕하세요, 마음성장파트너 주식회사 온자람입니다.\n\n## 교육 안내\n- 대상: 아이와의 대화가 고민인 보호자\n- 내용: 아이 마음을 읽는 대화 연습\n- 신청: 전화 또는 네이버 예약\n\n## 1. 이런 분께 권해요\n- 아이와 대화가 자꾸 끊긴다고 느끼는 보호자\n- 아이의 감정을 어떻게 받아 줄지 고민되는 보호자\n- 집에서 해 볼 대화 연습이 필요한 보호자\n\n## 2. 함께 배우는 내용\n- 감정에 이름 붙이기\n- 끝까지 듣고 되묻기\n- 하루 10분 대화 시간 만들기\n",
     post_type="notice", card_photo_paths=[navy],
     guardrail_report={"compliance_pass": True, "score": 91},
 )
@@ -126,7 +126,7 @@ scenes, _ = shorts_script.convert(sb, b2c, 45)
 shorts_script.apply_to_storyboard(sb, scenes)
 save_storyboard(a["id"], sb)
 
-sb2, _ = outputs.plan_for_campaign(b["id"], type_id="event_notice", design_id="report", use_ai=False, count=4)
+sb2, _ = outputs.plan_for_campaign(b["id"], type_id="event_notice", design_id="report", use_ai=False, count=5)
 render_storyboard(b["id"], sb2)
 for cc in repo.list_campaigns():
     repo.set_campaign_brand_kit(cc["id"], cc["brand_kit_id"])
