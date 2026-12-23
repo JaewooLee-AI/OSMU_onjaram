@@ -122,7 +122,7 @@ from flet_app.views.card_studio import render_storyboard, save_storyboard
 
 sb, _ = outputs.plan_for_campaign(a["id"], type_id="empathy", design_id="editorial", use_ai=False, count=5)
 render_storyboard(a["id"], sb)
-scenes, _ = shorts_script.convert(sb, b2c, 45)
+scenes, _ = shorts_script.convert_for(True, sb, b2c, 45)
 shorts_script.apply_to_storyboard(sb, scenes)
 save_storyboard(a["id"], sb)
 

@@ -35,6 +35,60 @@ model("image", "gemini-nano-banana-3", ["image"])
 model("tts", "gemini-3.8-flash-tts", ["tts"])
 model("video", "gemini-omni-1.2-flash", ["video"])
 
+# 복사한 폴더의 파일 경로를 이 폴더 기준으로 바꾼다(그대로 두면 카드의 사진 연결이 풀린다)
+with get_conn() as conn:
+    for (table,) in conn.execute("select name from sqlite_master where type = 'table' and name not like 'sqlite_%'").fetchall():
+        for col in conn.execute(f'pragma table_info("{table}")').fetchall():
+            if "TEXT" in (col[2] or "").upper() or "JSON" in (col[2] or "").upper():
+                conn.execute(f'update "{table}" set "{col[1]}" = replace("{col[1]}", ?, ?) where "{col[1]}" like ?',
+                             ("/tmp/osmu_manual_data", "/tmp/osmu_manual_more", "%/tmp/osmu_manual_data%"))
+
+# 임시 로고(실제 로고 아님)·AI 영상 견본(합성 그라데이션)·완성 영상(무음)을 넣고 카드를 다시 그린다
+import asyncio
+import subprocess
+
+from PIL import Image, ImageDraw
+
+from cards import ai_video, brand, ffmpeg_tools, shorts_script
+from cards.fonts import korean_font
+from cards.shorts_renderer import ShortsOptions, ShortsRendererService
+from cards.paths import EXPORTS_DIR
+from core import storage
+from flet_app.views import shorts_studio
+from flet_app.views.card_studio import load_storyboard, render_storyboard, save_storyboard, sync_assets
+
+os.makedirs("/tmp/manual_build", exist_ok=True)
+logo = Image.new("RGBA", (600, 600), (0, 0, 0, 0))
+d = ImageDraw.Draw(logo)
+d.ellipse([10, 10, 590, 590], fill="#FBECC5", outline="#4A7C59", width=26)
+d.text((300, 300), "LOGO", font=korean_font(150, "bold"), fill="#4A7C59", anchor="mm")
+logo.save("/tmp/manual_build/placeholder_logo.png")
+with open("/tmp/manual_build/placeholder_logo.png", "rb") as f:
+    brand.save_logo(f.read())
+clip = "/tmp/manual_build/soft.mp4"
+if not os.path.isfile(clip):
+    subprocess.run([ffmpeg_tools.ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "gradients=s=720x1280:c0=#F2B79B:c1=#6E8F78:x0=0:y0=0:x1=720:y1=1280:d=4:r=24",
+                    "-pix_fmt", "yuv420p", clip], check=True)
+for c in repo.list_campaigns():
+    c = repo.get_campaign(c["id"])
+    sb = load_storyboard(c)
+    if sb is None:
+        continue
+    sync_assets(sb, c)
+    if sb.shorts_scenes:
+        vault = storage.save_video("ai_cover.mp4", src_path=clip, source="ai", prompt="창가의 부드러운 아침 빛 (시범용 합성 영상)", model_id="gemini-omni-1.2-flash", cost_usd=0.28)
+        asset = next(a for a in repo.search_assets(kind="any", limit=50)[0] if a["rel_path"] == vault)
+        ai_video.use_vault_video(sb, asset, 0)
+    save_storyboard(c["id"], sb)
+    render_storyboard(c["id"], sb)
+    if sb.shorts_scenes:                      # 왼쪽 '완성 영상' 상자를 찍기 위한 무음 영상 — 안내 글자만 '목소리 포함'으로 적는다
+        out = os.path.join(EXPORTS_DIR, "shorts", c["id"])
+        r = ShortsRendererService(export_dir=out)
+        r.FPS = 12
+        path = asyncio.run(r.render_shorts_video(sb, options=ShortsOptions(voice="silent", video_layout="graphic", photo_motion="dynamic", text_motion="slide")))
+        repo.update_campaign(c["id"], shorts_video_path=path)
+        shorts_studio._write_info(path, sb, "Gemini TTS", "auto", "graphic")
+
 TITLES = ["직장인 번아웃 신호 알아차리기", "부모와 아이의 대화법 세 가지", "가을 숲 걷기 프로그램 후기", "감정에 이름 붙이는 연습",
           "기관 맞춤 심리교육 안내", "잠들기 전 마음 정리 습관", "청년 마음돌봄 특강 안내"]
 n = 0
